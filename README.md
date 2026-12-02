@@ -145,6 +145,7 @@ and the delegates and markers are absent.
 | [threat-model.md](docs/threat-model.md) | What CAPS proves, polices and leaves out of reach. |
 | [round-compaction.md](docs/round-compaction.md) | A possible extension, an alternative to the round archiver that folds retired rounds into a tree, with an example implementation, a Merkle variant, the costs of each and which one to run. |
 | [glossary.md](docs/glossary.md) | The terms. |
+| [http-api.md](docs/http-api.md) | A proposed HTTP API for the off-ledger handoffs that a read node can answer, specified in OpenAPI. |
 
 ## Build
 

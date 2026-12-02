@@ -65,6 +65,12 @@ Where to start depends on what you are doing.
   a presentation carries, what can be checked without a participant, the
   encodings and vectors of the shipped verifiers.
 
+**Proposal**
+
+- [http-api.md](http-api.md): a proposed HTTP API for the off-ledger
+  handoffs that a read node can answer: the endpoints, what each returns,
+  who answers it, and which one a use case calls.
+
 **Analysis**
 
 - [threat-model.md](threat-model.md): what is proven, policed and out of

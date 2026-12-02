@@ -1,0 +1,538 @@
+# Copyright (c) 2026 RedStone. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+openapi: 3.0.0
+info:
+  title: CAPS HTTP API
+  description: |
+    The off-ledger handoffs of the Canton Access and Privacy Standard that a
+    read node can answer, as HTTP endpoints. No endpoint creates, archives or
+    exercises anything on the ledger: each returns views, contract ids or
+    disclosed contracts, and the caller submits its own transactions through
+    its own participant.
+
+    The API is one optional transport for those handoffs: a deployment
+    conforms to the standard without it.
+
+    Times in queries and answers are RFC 3339 strings in UTC, contract ids
+    and parties are strings, and a round number is a JSON number, as the JSON
+    Ledger API's own `offset` is. A Daml value passed through, such as a
+    verifier's create arguments, is as the JSON Ledger API encodes it. See
+    docs/http-api.md.
+  version: 0.1.0
+paths:
+
+  /caps/v1/definitions:
+    get:
+      operationId: "listDefinitions"
+      description: |
+        List the data definitions the answering read node holds.
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDefinitionsResponse"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /caps/v1/definitions/{definitionId}:
+    get:
+      operationId: "getDefinition"
+      description: |
+        Get a data definition.
+      parameters:
+        - $ref: "#/components/parameters/definitionId"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Definition"
+        "404":
+          $ref: "#/components/responses/404"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /caps/v1/definitions/{definitionId}/verifier:
+    get:
+      operationId: "getVerifier"
+      description: |
+        Get the canonical verifier of a definition, with the template id and
+        the create arguments a consumer copies into its own instance.
+      parameters:
+        - $ref: "#/components/parameters/definitionId"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Verifier"
+        "404":
+          $ref: "#/components/responses/404"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /caps/v1/definitions/{definitionId}/rounds/{roundNumber}:
+    get:
+      operationId: "getRound"
+      description: |
+        Get the round of a number. Not found where the round was retired and
+        no round merger keeps its entry, or never published. A conflict where
+        the answering read node holds two rounds of that number for the
+        definition, so that they are not hidden behind one of them.
+      parameters:
+        - $ref: "#/components/parameters/definitionId"
+        - $ref: "#/components/parameters/roundNumber"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Round"
+        "404":
+          $ref: "#/components/responses/404"
+        "409":
+          $ref: "#/components/responses/409"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /caps/v1/definitions/{definitionId}/rounds/{roundNumber}/contract:
+    get:
+      operationId: "getRoundContract"
+      description: |
+        Get the contract of the round of a number, with its round, for a
+        transaction that exercises `Round_Fetch` and for the chain check. Not
+        found where the round is retired and no round merger keeps its entry.
+        A conflict where two rounds of that number exist.
+      parameters:
+        - $ref: "#/components/parameters/definitionId"
+        - $ref: "#/components/parameters/roundNumber"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoundContract"
+        "404":
+          $ref: "#/components/responses/404"
+        "409":
+          $ref: "#/components/responses/409"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /caps/v1/definitions/{definitionId}/rounds:
+    get:
+      operationId: "getRoundAtTimestamp"
+      description: |
+        Get the round in force at a time: the last round fixed at or before
+        it, which stays in force until the next round is created. Not found
+        where the time is before the genesis round's, and where the round in
+        force was retired and no round merger keeps its entry.
+      parameters:
+        - $ref: "#/components/parameters/definitionId"
+        - $ref: "#/components/parameters/at"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Round"
+        "400":
+          $ref: "#/components/responses/400"
+        "404":
+          $ref: "#/components/responses/404"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /caps/v1/definitions/{definitionId}/rounds/contract:
+    get:
+      operationId: "getRoundContractAtTimestamp"
+      description: |
+        Get the contract of the round in force at a time, with its round. Not
+        found where that round is retired and no round merger keeps its
+        entry, or the time is before the genesis round's.
+      parameters:
+        - $ref: "#/components/parameters/definitionId"
+        - $ref: "#/components/parameters/at"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoundContract"
+        "400":
+          $ref: "#/components/responses/400"
+        "404":
+          $ref: "#/components/responses/404"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /caps/v1/definitions/{definitionId}/round-pointer:
+    get:
+      operationId: "getRoundPointer"
+      description: |
+        Get the latest round's number and whether publication is suspended,
+        from the definition's round pointer.
+      parameters:
+        - $ref: "#/components/parameters/definitionId"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoundPointer"
+        "404":
+          $ref: "#/components/responses/404"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /caps/v1/definitions/{definitionId}/round-pointer/contract:
+    get:
+      operationId: "getRoundPointerContract"
+      description: |
+        Get the contract of the definition's round pointer, with its data
+        and the contract of the round it names. A transaction that exercises
+        `RoundPointer_Fetch` and then `Round_Fetch` attaches both disclosed
+        contracts.
+      parameters:
+        - $ref: "#/components/parameters/definitionId"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoundPointerContract"
+        "404":
+          $ref: "#/components/responses/404"
+        "500":
+          $ref: "#/components/responses/500"
+
+
+components:
+  parameters:
+    definitionId:
+      name: definitionId
+      in: path
+      required: true
+      schema:
+        type: string
+      description: "The contract id of the `DataDefinition`."
+    roundNumber:
+      name: roundNumber
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+      description: "The number of the round; 0 is the genesis round."
+    at:
+      name: at
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date-time
+      description: |
+        The instant the round is in force at, as an RFC 3339 string in UTC,
+        to the microsecond as a Daml time is.
+
+  responses:
+    "400":
+      description: "bad request"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    "404":
+      description: "not found"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    "409":
+      description: "conflict"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    "500":
+      description: "Internal server error"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ListDefinitionsResponse:
+      type: object
+      properties:
+        definitions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Definition"
+      required:
+        - definitions
+
+    Definition:
+      type: object
+      properties:
+        contractId:
+          description: "The contract id of the `DataDefinition`, the identity of the data set."
+          type: string
+        dataId:
+          description: "The human-readable identifier of the data set. Not unique."
+          type: string
+        signatories:
+          description: "The parties that sign the definition, and with it the rounds and the round pointer."
+          type: array
+          items:
+            type: string
+        verifier:
+          description: "The contract id of the canonical verifier."
+          type: string
+      required:
+        - contractId
+        - dataId
+        - signatories
+        - verifier
+
+    Verifier:
+      description: |
+        The canonical verifier of a definition.
+      type: object
+      properties:
+        contractId:
+          type: string
+        templateId:
+          description: "Names the verifier package a consumer decides to trust."
+          type: string
+        fields:
+          description: |
+            The create arguments of the canonical instance, as the JSON
+            Ledger API encodes them, which a consumer copies into its own
+            instance.
+          type: object
+      required:
+        - contractId
+        - templateId
+        - fields
+
+    DisclosedContract:
+      description: |
+        The `DisclosedContract` of the JSON Ledger API, with the values the
+        answering participant returns in the created event, to be passed on
+        unchanged in `disclosedContracts`.
+      type: object
+      properties:
+        templateId:
+          type: string
+        contractId:
+          type: string
+        createdEventBlob:
+          type: string
+        synchronizerId:
+          description: "The synchronizer to which the contract is currently assigned."
+          type: string
+      required:
+        - templateId
+        - contractId
+        - createdEventBlob
+        - synchronizerId
+
+    Round:
+      description: |
+        The data of a round. Where the deployment runs a round merger, an
+        extension outside the standard, a round the merger took is answered
+        from its entry, which a level 1 meta-round holds or, until its block
+        merges, the merger itself, for as long as the merger keeps it, and
+        not found once the entry is gone past the retention.
+      type: object
+      properties:
+        roundNumber:
+          type: integer
+          format: int64
+        timestamp:
+          description: "The fixing time."
+          type: string
+          format: date-time
+        dataHash:
+          description: "The verifier's commitment to the capsule content."
+          type: string
+        attestation:
+          description: |
+            The attestation over the round, in the verifier's encoding.
+            Absent on the genesis round and where the verifier names no
+            attestation keys.
+          type: string
+      required:
+        - roundNumber
+        - timestamp
+        - dataHash
+
+    RoundContract:
+      description: |
+        The contract of a live round, with the round's data. Where the
+        deployment runs a round merger, an extension outside the standard, a
+        round the merger took is answered for as long as the merger keeps its
+        entry: with `merger` in place of `contractId`, `signatories` and
+        `disclosedContract` while the entry waits in the merger for the
+        round's block, with `metaRound` in their place once the block has
+        merged, and not found once the entry is gone past the retention.
+      type: object
+      properties:
+        roundNumber:
+          type: integer
+          format: int64
+        timestamp:
+          description: "The fixing time."
+          type: string
+          format: date-time
+        dataHash:
+          description: "The verifier's commitment to the capsule content."
+          type: string
+        attestation:
+          description: |
+            The attestation over the round, in the verifier's encoding.
+            Absent on the genesis round and where the verifier names no
+            attestation keys.
+          type: string
+        contractId:
+          type: string
+        signatories:
+          description: "The signatories of the round's contract, from its created event."
+          type: array
+          items:
+            type: string
+        disclosedContract:
+          $ref: "#/components/schemas/DisclosedContract"
+        merger:
+          $ref: "#/components/schemas/MergerContract"
+        metaRound:
+          $ref: "#/components/schemas/MetaRoundContract"
+      required:
+        - roundNumber
+        - timestamp
+        - dataHash
+      oneOf:
+        - required:
+            - contractId
+            - signatories
+            - disclosedContract
+        - required:
+            - merger
+        - required:
+            - metaRound
+
+    MergerContract:
+      description: |
+        An extension outside the standard, only where the deployment runs a
+        round merger: the merger that keeps the entry of a round it took
+        until the round's block merges, with the one contract a transaction
+        that exercises `RoundMerger_Fetch` attaches.
+      type: object
+      properties:
+        contractId:
+          description: "The contract id of the merger."
+          type: string
+        signatories:
+          description: "The signatories of the merger's contract, from its created event."
+          type: array
+          items:
+            type: string
+        disclosedContract:
+          $ref: "#/components/schemas/DisclosedContract"
+      required:
+        - contractId
+        - signatories
+        - disclosedContract
+
+    MetaRoundContract:
+      description: |
+        An extension outside the standard, only where the deployment runs a
+        round merger: the level 1 meta-round that holds a round the merger
+        took, once the round's block has merged, with the one contract a
+        transaction that exercises `MetaRound_Fetch` attaches.
+      type: object
+      properties:
+        contractId:
+          description: "The contract id of the meta-round."
+          type: string
+        signatories:
+          description: "The signatories of the meta-round's contract, from its created event."
+          type: array
+          items:
+            type: string
+        disclosedContract:
+          $ref: "#/components/schemas/DisclosedContract"
+      required:
+        - contractId
+        - signatories
+        - disclosedContract
+
+    RoundPointer:
+      description: |
+        The data of a round pointer.
+      type: object
+      properties:
+        roundNumber:
+          description: "The latest round's number."
+          type: integer
+          format: int64
+        isPaused:
+          description: "True while publication is suspended."
+          type: boolean
+      required:
+        - roundNumber
+        - isPaused
+
+    RoundPointerContract:
+      description: |
+        The contract of a round pointer, with the pointer's data and the
+        contract of the round it names.
+      type: object
+      properties:
+        roundNumber:
+          description: "The latest round's number."
+          type: integer
+          format: int64
+        isPaused:
+          description: "True while publication is suspended."
+          type: boolean
+        contractId:
+          type: string
+        signatories:
+          description: "The signatories of the pointer's contract, from its created event."
+          type: array
+          items:
+            type: string
+        disclosedContract:
+          $ref: "#/components/schemas/DisclosedContract"
+        round:
+          description: "The round the pointer names, with its contract. Absent once it is retired."
+          allOf:
+            - $ref: "#/components/schemas/RoundContract"
+      required:
+        - roundNumber
+        - isPaused
+        - contractId
+        - signatories
+        - disclosedContract
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string

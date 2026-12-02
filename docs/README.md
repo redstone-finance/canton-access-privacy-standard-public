@@ -49,8 +49,10 @@ Where to start depends on what you are doing.
 - [costs.md](costs.md): the contracts each role gains per publication and
   per distribution, what that comes to per year and under retention, and
   what a deployment may give up to pay less.
-- [round-compaction.md](round-compaction.md): a possible extension, not
-  shipped, that folds retired rounds into a tree instead of dropping them.
+- [round-compaction.md](round-compaction.md): a possible extension, an
+  alternative to the round archiver that folds retired rounds into a tree
+  instead of dropping them, with an example implementation, a Merkle
+  variant, the costs of each and which one to run.
 
 **Guides**
 

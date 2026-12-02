@@ -7,17 +7,21 @@ module Caps.RoundArchiver.Internal.Retention
   ) where
 
 import DA.Action (filterA)
-import DA.Time (addRelTime, isLedgerTimeGT)
+import DA.Time (RelTime, addRelTime, isLedgerTimeGT)
 
 import qualified Caps.Api.CoreV1 as Api
 
 -- | The rounds, the genesis round aside, at least `keptRounds` rounds behind
 -- round `roundNumber` whose fixing time lies more than `keepPeriod` before
 -- ledger time, in the order given.
+staleRounds
+  : Int -> RelTime -> Int -> [(a, Api.RoundView)]
+  -> Update [(a, Api.RoundView)]
 staleRounds keptRounds keepPeriod roundNumber rounds =
   filterA (isStale keptRounds keepPeriod roundNumber . snd) rounds
 
-isStale keptRounds keepPeriod roundNumber (round : Api.RoundView) =
+isStale : Int -> RelTime -> Int -> Api.RoundView -> Update Bool
+isStale keptRounds keepPeriod roundNumber round =
   if round.roundNumber > 0 && round.roundNumber + keptRounds <= roundNumber
     then isLedgerTimeGT $ addRelTime round.timestamp keepPeriod
     else pure False

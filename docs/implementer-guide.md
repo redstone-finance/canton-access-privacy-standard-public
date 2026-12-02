@@ -219,7 +219,7 @@ what each change touches:
 | Accounting, metering or another effect of a distribution | your `LicenseDelegate` template; `caps-accounting` is one | the license calls it in every distribution and sublicense, and the licensees of every license that names it observe it |
 | A capsule with extra fields (e.g. metadata of your own) | your `Capsule` template | the signatory is `content.dataPoint.distributor`, the observers are the audience, `content.dataPoint` equals the `PublishedDataPoint` view |
 | A different bootstrap | your proposal workflow | the genesis round is number 0 with an empty commitment, and the round pointer is created with the definition, at that round |
-| Retention | your archiver, or `caps-capsule-archiver` with other parameters | rounds outlive the capsules of their number |
+| Retention | your archiver, or `caps-capsule-archiver` with other parameters; for rounds also the alternative in [round-compaction.md](round-compaction.md) | rounds outlive the capsules of their number |
 
 Keep the shared pieces shared: `Caps.Core.Distribution.distribute` creates
 the capsule and reports it to the delegate, and `sublicenseDelegate` gives

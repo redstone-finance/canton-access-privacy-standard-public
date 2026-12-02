@@ -110,6 +110,7 @@ signedContent feed dp expiry signers = do
 
 -- | The fixture's data point signed by all three keys, with `expiry` as the
 -- signed replay bound.
+contentUntil : Feed -> Time -> Script Api.CapsuleContent
 contentUntil feed expiry =
   signedContent feed (dataPoint feed.operator fixingTime medianValues) expiry feed.keys
 
@@ -162,6 +163,9 @@ verifyRoundWith feed attestationKeys c round = do
   submit feed.client $ exerciseCmd (toInterfaceContractId @Api.Verifier own) Api.Verifier_VerifyRound with
     actor = feed.client, capsule = capsule feed c, round
 
+verifyFreshnessAt
+  : Feed -> ContractId Api.Verifier -> Api.CapsuleContent -> Time
+  -> Script Api.CheckResult
 verifyFreshnessAt feed verifier c asOf =
   submit feed.client $ exerciseCmd verifier Api.Verifier_VerifyFreshness with
     actor = feed.client, capsule = capsule feed c, asOf

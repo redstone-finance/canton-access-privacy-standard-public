@@ -44,7 +44,7 @@ jobs:
       # damlc writes the test transaction listings, which hold box-drawing
       # characters, only under a UTF-8 locale, and the libraries it ships
       # with find the runner's locales only through LOCPATH.
-      - name: Check headers, build, validate and verify committed DARs
+      - name: Check headers, build, validate, test, check visibility and verify committed DARs
         env:
           LC_ALL: C.UTF-8
           LOCPATH: /usr/lib/locale

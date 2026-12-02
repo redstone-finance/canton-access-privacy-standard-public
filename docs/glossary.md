@@ -151,6 +151,16 @@ On the root license, also the audience of every root capsule.
 root; may revoke the license. Named by party, so a sublicense survives
 its parent's retirement.
 
+**Meta-round.** Only with `caps-round-merger`, outside the standard: a node
+of the tree the merger folds retired rounds into. A level 1 meta-round keeps
+the entries of N consecutive rounds, the hash, fixing time and attestation
+of each; one a level up refers to the N meta-rounds below it
+([round-compaction.md](round-compaction.md)).
+
+**Meta-round registry.** Only with `caps-round-merger`, outside the
+standard: the contract that lists the meta-rounds the merger holds, those
+not yet under one a level up.
+
 **Operator.** The publishing party: owner of the root license, distributor
 of every root capsule, and in the reference implementation a signatory of
 the definition, the head, the round pointer and the rounds.
@@ -201,6 +211,12 @@ never by contract id.
 **Round head.** The head of the round chain and the publishing endpoint:
 one live contract per definition, consumed on every publication, which is
 what makes round numbers unique.
+
+**Round merger.** Only with `caps-round-merger`, outside the standard: an
+alternative to the round archiver of [lifecycle.md](lifecycle.md) that
+retires old rounds and keeps the hash, fixing time and attestation of each
+in meta-rounds until they are older than its retention
+([round-compaction.md](round-compaction.md)).
 
 **Round pointer.** What the readers see of the round head: the latest
 round, its number and whether publication is suspended, in one live

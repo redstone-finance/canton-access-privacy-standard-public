@@ -23,6 +23,7 @@ data-dependencies:
   - ../extensions/caps-verifier-datastandard/.daml/dist/caps-verifier-datastandard-0.1.0.dar
   - ../caps-capsule-archiver/.daml/dist/caps-capsule-archiver-0.1.0.dar
   - ../caps-round-archiver/.daml/dist/caps-round-archiver-0.1.0.dar
+  - ../caps-round-merger/.daml/dist/caps-round-merger-0.1.0.dar
   - ../tests-fixtures/.daml/dist/caps-tests-fixtures-0.1.0.dar
 build-options:
   - --explicit-serializable=yes

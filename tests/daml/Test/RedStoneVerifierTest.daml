@@ -389,8 +389,7 @@ testAttestationVector = do
   failed === Api.Failed ["round attestation matches no key"]
 
 -- | An attestation key checks in every form `signers` may take: the 65-byte
--- point, the 64-byte X||Y without the 04 prefix, and DER (SPKI) in either
--- case.
+-- point, the 64-byte X||Y without the 04 prefix, and DER (SPKI).
 testAcceptsAttestationKeyFormats : Script ()
 testAcceptsAttestationKeyFormats = do
   feed <- setUp

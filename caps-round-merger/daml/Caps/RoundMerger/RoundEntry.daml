@@ -1,0 +1,20 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+module Caps.RoundMerger.RoundEntry where
+
+import qualified DA.Map as M
+
+-- | A merged round, as a level 1 meta-round keeps it.
+data RoundEntry = RoundEntry with
+    hash : Text
+      -- ^ The round's dataHash.
+    timestamp : Time
+      -- ^ The round's fixing time.
+    attestation : Optional Text
+      -- ^ The round's attestation.
+  deriving (Eq, Show, Serializable)
+
+-- | The entries of the taken rounds whose block is not complete yet, by
+-- round number.
+type PendingRounds = M.Map Int RoundEntry

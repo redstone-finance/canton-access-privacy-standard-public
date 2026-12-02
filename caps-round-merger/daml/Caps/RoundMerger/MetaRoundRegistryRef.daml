@@ -1,0 +1,14 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+module Caps.RoundMerger.MetaRoundRegistryRef where
+
+import Caps.RoundMerger.MetaRoundRegistry
+
+-- | A merger's registry, as the merger keeps it.
+data MetaRoundRegistryRef = MetaRoundRegistryRef with
+    registry : ContractId MetaRoundRegistry
+    oldestLastTimestamp : Time
+      -- ^ The fixing time of the last round of the held meta-round that goes
+      -- first, so that a merge tells without a fetch whether any goes.
+  deriving (Eq, Show, Serializable)

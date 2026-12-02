@@ -1,0 +1,145 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | The tree rule behind `RoundMerger`: when a level 1 block merges, how the
+-- complete blocks of a level become a meta-round one level up, which held
+-- meta-rounds go, and through which meta-rounds a round is fetched.
+module Caps.RoundMerger.Internal.Tree
+  ( fetchRound
+  , mergeRounds
+  ) where
+
+import DA.Action (foldlA)
+import DA.Foldable (forA_)
+import DA.List (dedup, last)
+import qualified DA.Map as M
+import DA.Optional (mapOptional)
+
+import qualified Caps.Api.CoreV1 as Api
+import Caps.RoundMerger.HeldMetaRound
+import Caps.RoundMerger.MetaRound
+import Caps.RoundMerger.RoundEntry
+
+-- | Take the `rounds`, given with their views: archive them and add their
+-- entries, none of them the genesis round's, to the `pending` ones, dropping
+-- every pending entry whose fixing time is `expired`. When a level 1 block is
+-- then complete or the held meta-round that goes first, whose last round's
+-- fixing time is `oldestHeld`, is `expired`, take the held meta-rounds from
+-- `releaseHeld`, archive each one whose last round is `expired`, with
+-- everything below it, and merge every level 1 block the rounds complete.
+-- Returns the pending entries and, where it took them, the meta-rounds `held`
+-- by the rounds they cover, not yet in one a level up.
+mergeRounds
+  : ((Int, Int) -> MetaRoundContent -> Time -> Update (ContractId MetaRound))
+  -> (a -> Update ()) -> Int -> (Time -> Bool) -> [(a, Api.RoundView)]
+  -> PendingRounds -> (Optional Time, Update HeldMetaRounds)
+  -> Update (PendingRounds, Optional HeldMetaRounds)
+mergeRounds createMetaRound archiveRound fanout expired rounds pending
+  (oldestHeld, releaseHeld) = do
+  forA_ rounds \(round, _) -> archiveRound round
+  stillHeld <- if null completed && not (optional False expired oldestHeld)
+    then pure None
+    else do
+      held <- releaseHeld >>= detachExpired expired
+      Some <$> foldlA (\merged (range, blockEntries) ->
+        addMetaRound createMetaRound fanout range (Rounds blockEntries)
+          (last blockEntries).timestamp merged)
+        held completed
+
+  pure (stillPending, stillHeld)
+  where
+    entries = M.fromList $
+      map (\(_, round) -> (round.roundNumber, roundEntry round)) rounds
+    live = M.filter (\entry -> not $ expired entry.timestamp) $
+      M.union entries pending
+    blocks = dedup $ map (\number -> (number - 1) / fanout) $ M.keys entries
+    completed = mapOptional (completeBlock fanout live) blocks
+    stillPending = foldr M.delete live $
+      concatMap (\((from, to), _) -> [from .. to]) completed
+
+-- | Level 1 block `block`, its first and last round with the entries of its
+-- rounds, once they are all `pending`.
+completeBlock
+  : Int -> PendingRounds -> Int -> Optional ((Int, Int), [RoundEntry])
+completeBlock fanout pending block =
+  (,) range <$> mapA (`M.lookup` pending) [fst range .. snd range]
+  where
+    range = (block * fanout + 1, (block + 1) * fanout)
+
+-- | Create the meta-round of `content` covering `range`, its first and last
+-- round, and hold it; when it completes the ranges under its parent, they
+-- become the parent's meta-round.
+addMetaRound
+  : ((Int, Int) -> MetaRoundContent -> Time -> Update (ContractId MetaRound))
+  -> Int -> (Int, Int) -> MetaRoundContent -> Time -> HeldMetaRounds
+  -> Update HeldMetaRounds
+addMetaRound createMetaRound fanout range content lastTimestamp held = do
+  metaRound <- createMetaRound range content lastTimestamp
+  let withNew =
+        M.insert range (HeldMetaRound with metaRound, lastTimestamp) held
+      parent = parentOf fanout range
+      siblings = childrenOf fanout parent
+  case mapA (`M.lookup` withNew) siblings of
+    Some children ->
+      addMetaRound createMetaRound fanout parent
+        (MetaRounds $ map (.metaRound) children)
+        (last children).lastTimestamp (foldr M.delete withNew siblings)
+    None -> pure withNew
+
+-- | The range of the parent of `range`: N times as long, aligned to its own
+-- length from round 1.
+parentOf : Int -> (Int, Int) -> (Int, Int)
+parentOf fanout (from, to) = (start, start + size - 1)
+  where
+    size = (to - from + 1) * fanout
+    start = (from - 1) / size * size + 1
+
+-- | The N ranges under `range`, oldest first.
+childrenOf : Int -> (Int, Int) -> [(Int, Int)]
+childrenOf fanout (from, to) =
+  map (\i -> (from + i * size, from + (i + 1) * size - 1)) [0 .. fanout - 1]
+  where
+    size = (to - from + 1) / fanout
+
+-- | The view of the round `request` names, from the level 1 meta-round
+-- under `metaRound` that holds it, reached through the meta-rounds on the
+-- way, whose ranges `childrenOf` gives.
+fetchRound
+  : Int -> ContractId MetaRound -> MetaRound_Fetch -> Update Api.RoundView
+fetchRound fanout metaRound request = do
+  node <- fetch metaRound
+  case node.content of
+    Rounds _ -> exercise metaRound request
+    MetaRounds children ->
+      case find (covers request.roundNumber . fst) $
+          zip (childrenOf fanout (node.fromRound, node.toRound)) children of
+        Some (_, child) -> fetchRound fanout child request
+        None -> abort "meta-round holds no entry of the round"
+
+-- | Archive each of the `held` meta-rounds whose last round is `expired`,
+-- with everything below it, and drop it from the held ones.
+detachExpired : (Time -> Bool) -> HeldMetaRounds -> Update HeldMetaRounds
+detachExpired expired held = foldlA detach held (M.toList held)
+  where
+    detach kept (key, HeldMetaRound{metaRound, lastTimestamp}) =
+      if expired lastTimestamp
+        then do
+          fetch metaRound >>= archiveTree metaRound
+          pure $ M.delete key kept
+        else pure kept
+
+-- | Archive `metaRound`, whose contract is `node`, and every meta-round
+-- below it.
+archiveTree : ContractId MetaRound -> MetaRound -> Update ()
+archiveTree metaRound node = do
+  case node.content of
+    MetaRounds children ->
+      forA_ children \child -> fetch child >>= archiveTree child
+    Rounds _ -> pure ()
+  exercise metaRound MetaRound_Archive
+
+-- | The entry a merger keeps of `round`, a round's view.
+roundEntry : Api.RoundView -> RoundEntry
+roundEntry round = RoundEntry with
+  hash = round.dataHash, timestamp = round.timestamp
+  attestation = round.attestation

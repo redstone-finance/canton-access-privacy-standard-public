@@ -626,6 +626,7 @@ testNoSinglePartyMovesTheRoundPointer = do
     submitMustFail party $ createCmd pointer with isPaused = True
 
 -- | Two rounds after the genesis round, a minute apart; returns them.
+publishTwo : Feed -> Script (ContractId Api.Round, ContractId Api.Round)
 publishTwo feed = do
   first <- getTime
   result1 <- publish feed feed.publisher feed.head first 50000.0

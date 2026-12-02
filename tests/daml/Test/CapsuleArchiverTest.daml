@@ -48,12 +48,13 @@ nodesTag : Text
 nodesTag = "signed-by-nodes"
 
 -- | Three rounds a minute apart; the ledger clock stops at the third. The
--- licensee reads the feed, holds the root license and observes the head,
--- so it sees the head, the rounds and every root capsule.
-setup : Script Feed
-setup = do
+-- reader reads the feed; the licensee holds the root license and observes
+-- the head, so it sees the head and every root capsule.
+setUp : Script Feed
+setUp = do
   operator <- allocateParty "Operator"
   auditor <- allocateParty "Auditor"
+  reader <- allocateParty "Reader"
   licensee <- allocateParty "Licensee"
 
   verifierCid <- submit operator $ createCmd TestVerifier with
@@ -62,7 +63,8 @@ setup = do
     maxBehind = hours 1, maxAhead = minutes 5
   let bootstrap dataId = do
         proposal <- submit operator $ createCmd DefinitionProposal with
-          dataId, operator, auditors = [auditor], readers = [licensee], headObservers = [licensee]
+          dataId, operator, auditors = [auditor], readers = [reader]
+          headObservers = [licensee]
           verifier = toInterfaceContractId verifierCid, publishers = None, accepted = []
         accepted <- submit auditor $ exerciseCmd proposal DefinitionProposal_Accept with auditor
         submit operator $ exerciseCmd accepted DefinitionProposal_Finalize
@@ -122,7 +124,7 @@ active feed = mapA (fmap isSome . queryInterfaceContractId feed.operator) feed.c
 
 testKeepsTheNewestRounds : Script ()
 testKeepsTheNewestRounds = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   -- Two minutes on, every round is past the keep period; rounds 2 and 3
   -- stay only as the 2 newest, round 1 goes.
@@ -134,7 +136,7 @@ testKeepsTheNewestRounds = do
 
 testWaitsOutTheKeepPeriod : Script ()
 testWaitsOutTheKeepPeriod = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 3)
   -- Round 1 is two minutes old, within a three-minute keep period.
   kept <- submit feed.operator $ archiveAs feed feed.operator archiver
@@ -145,7 +147,7 @@ testWaitsOutTheKeepPeriod = do
 
 testRejectsAnotherDefinitionsLatest : Script ()
 testRejectsAnotherDefinitionsLatest = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   passTime (minutes 2)
   -- A capsule of the second definition says nothing of this one's rounds.
@@ -156,7 +158,7 @@ testRejectsAnotherDefinitionsLatest = do
 
 testRejectsAnotherDistributorsLatest : Script ()
 testRejectsAnotherDistributorsLatest = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   passTime (minutes 2)
   -- Anyone can create a capsule of any round. One the distributor did not
@@ -175,7 +177,7 @@ testRejectsAnotherDistributorsLatest = do
 
 testRejectsAForeignTemplatesLatest : Script ()
 testRejectsAForeignTemplatesLatest = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   passTime (minutes 2)
   -- Another package's capsule template may name any distributor in its
@@ -192,7 +194,7 @@ testRejectsAForeignTemplatesLatest = do
 
 testRejectsAnotherDefinitionsCapsule : Script ()
 testRejectsAnotherDefinitionsCapsule = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   -- A capsule of the second definition among the first one's fails the
   -- whole archive, the stale round 1 included.
@@ -205,7 +207,7 @@ testRejectsAnotherDefinitionsCapsule = do
 -- root capsules; its own capsules are all its archiver needs.
 testDistributorWithoutTheHeadArchives : Script ()
 testDistributorWithoutTheHeadArchives = do
-  feed <- setup
+  feed <- setUp
   client <- allocateParty "Client"
   consumer <- allocateParty "Consumer"
   let sublicenseAs actor parent licensees = submit actor $
@@ -230,7 +232,7 @@ testDistributorWithoutTheHeadArchives = do
 
 testAnyActorArchives : Script ()
 testAnyActorArchives = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   -- The licensee sees the root capsules but not the archiver; with the
   -- archiver disclosed, it archives with the distributor's authority.

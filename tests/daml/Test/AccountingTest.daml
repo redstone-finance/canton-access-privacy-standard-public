@@ -53,10 +53,11 @@ nodesTag = "signed-by-nodes"
 -- | Two definitions of one operator, each with a root license whose
 -- delegate reports to an accountant of its own and whose licensee is
 -- `licensee`; two rounds published on the first, one on the second.
-setup : Script Feed
-setup = do
+setUp : Script Feed
+setUp = do
   operator <- allocateParty "Operator"
   auditor <- allocateParty "Auditor"
+  reader <- allocateParty "Reader"
   accountant <- allocateParty "Accountant"
   licensee <- allocateParty "Licensee"
   consumer <- allocateParty "Consumer"
@@ -69,7 +70,8 @@ setup = do
     maxBehind = hours 1, maxAhead = minutes 5
   let bootstrap dataId = do
         proposal <- submit operator $ createCmd DefinitionProposal with
-          dataId, operator, auditors = [auditor], readers = [], headObservers = []
+          dataId, operator, auditors = [auditor], readers = [reader]
+          headObservers = []
           verifier = toInterfaceContractId verifierCid, publishers = None, accepted = []
         accepted <- submit auditor $ exerciseCmd proposal DefinitionProposal_Accept with auditor
         (definitionCid, headCid) <- submit operator $ exerciseCmd accepted DefinitionProposal_Finalize
@@ -152,7 +154,7 @@ licenseeSetup feed = do
 
 testDistributionLeavesMarker : Script ()
 testDistributionLeavesMarker = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   capsule <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
   [marker] <- markersOf feed.accountant
@@ -163,7 +165,7 @@ testDistributionLeavesMarker = do
 
 testOperatorAndClientSeeNoMarkers : Script ()
 testOperatorAndClientSeeNoMarkers = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   _ <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
   forA_ [feed.operator, feed.consumer, feed.stranger] $ \party -> do
@@ -172,7 +174,7 @@ testOperatorAndClientSeeNoMarkers = do
 
 testMarkerIsTheDistributorsAlone : Script ()
 testMarkerIsTheDistributorsAlone = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   capsule <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
   [(markerCid, marker)] <- query @DistributionMarker feed.accountant
@@ -184,7 +186,7 @@ testMarkerIsTheDistributorsAlone = do
 
 testAccountantSeesDelegatesNotLicensesOrCapsules : Script ()
 testAccountantSeesDelegatesNotLicensesOrCapsules = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   _ <- sublicense feed.consumer sub (Some consumable) []
   capsule <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
@@ -208,7 +210,7 @@ testAccountantSeesDelegatesNotLicensesOrCapsules = do
 
 testLicenseWithoutDelegateLeavesNoMarker : Script ()
 testLicenseWithoutDelegateLeavesNoMarker = do
-  feed <- setup
+  feed <- setUp
   (_, root) <- licenseeSetup feed
   plain <- toInterfaceContractId @Api.License <$> submit feed.operator (createCmd OpenLicense with
     definition = feed.definition, owner = feed.operator, licensor = feed.operator
@@ -237,7 +239,7 @@ coreSublicense feed = do
 -- delegate like any other license.
 testCoreLicenseSubdelegates : Script ()
 testCoreLicenseSubdelegates = do
-  feed <- setup
+  feed <- setUp
   sub <- coreSublicense feed
   Some childDelegate <- (.delegate) <$> licenseView feed.licensee sub
   Some child <- queryContractId feed.consumer $ fromInterfaceContractId @AccountingDelegate childDelegate
@@ -249,7 +251,7 @@ testCoreLicenseSubdelegates = do
 -- delegate accounts its distributions at the default weight.
 testCoreLicenseIsAccountedAtTheDefaultWeight : Script ()
 testCoreLicenseIsAccountedAtTheDefaultWeight = do
-  feed <- setup
+  feed <- setUp
   (_, root) <- licenseeSetup feed
   sub <- coreSublicense feed
   capsule <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
@@ -261,7 +263,7 @@ testCoreLicenseIsAccountedAtTheDefaultWeight = do
 -- distribution wrongly, not one that priced nothing: the report is refused.
 testAccountingRefusesAContextWithoutWeight : Script ()
 testAccountingRefusesAContextWithoutWeight = do
-  feed <- setup
+  feed <- setUp
   Some rootDelegate <- (.delegate) <$> licenseView feed.operator feed.rootLicense
   let [round1, _] = feed.capsules
       report context = submitMustFail feed.operator $
@@ -276,7 +278,7 @@ testAccountingRefusesAContextWithoutWeight = do
 
 testDelegateRefusesAnotherDistributor : Script ()
 testDelegateRefusesAnotherDistributor = do
-  feed <- setup
+  feed <- setUp
   -- The licensee observes the root license's delegate, since it sublicenses
   -- through it, but cannot report to it in its own name.
   Some rootDelegate <- (.delegate) <$> licenseView feed.licensee feed.rootLicense
@@ -289,7 +291,7 @@ testDelegateRefusesAnotherDistributor = do
 
 testDelegateSubdelegatesOnlyForItsOwner : Script ()
 testDelegateSubdelegatesOnlyForItsOwner = do
-  feed <- setup
+  feed <- setUp
   Some rootDelegate <- (.delegate) <$> licenseView feed.licensee feed.rootLicense
   let attempt licensor = submitMustFail feed.licensee $
         exerciseCmd rootDelegate Api.LicenseDelegate_Subdelegate with
@@ -303,7 +305,7 @@ testDelegateSubdelegatesOnlyForItsOwner = do
 
 testSecondLevelDistributionTouchesNoRootContract : Script ()
 testSecondLevelDistributionTouchesNoRootContract = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   derived <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
   sub2 <- sublicense feed.consumer sub None []
@@ -326,28 +328,28 @@ testSecondLevelDistributionTouchesNoRootContract = do
 
 testSublicenseRequiresEntitlement : Script ()
 testSublicenseRequiresEntitlement = do
-  feed <- setup
+  feed <- setUp
   -- The operator owns the root license but is not among its licensees.
   submitMustFail feed.operator $ exerciseCmd feed.rootLicense Api.License_CreateSublicense with
     actor = feed.operator, licenseType = AVText "open", licensees = []
 
 testOnlyOwnerDistributes : Script ()
 testOnlyOwnerDistributes = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   -- The operator observes the sublicense but does not own it.
   submitMustFail feed.operator $ distribute sub (Api.ByView root) [feed.consumer]
 
 testRejectsAnotherDefinitionsCapsule : Script ()
 testRejectsAnotherDefinitionsCapsule = do
-  feed <- setup
+  feed <- setUp
   (sub, _) <- licenseeSetup feed
   other <- capsuleView feed.licensee feed.otherCapsule
   submitMustFail feed.licensee $ distribute sub (Api.ByView other) [feed.consumer]
 
 testRevokedLicenseCannotDistribute : Script ()
 testRevokedLicenseCannotDistribute = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   let subCid = fromInterfaceContractId @OpenLicense sub
   -- A licensee of the sublicense sees it but may not revoke it.
@@ -359,7 +361,7 @@ testRevokedLicenseCannotDistribute = do
 
 testConsumableLicenseDistributesOnce : Script ()
 testConsumableLicenseDistributesOnce = do
-  feed <- setup
+  feed <- setUp
   (_, root) <- licenseeSetup feed
   sub <- sublicense feed.licensee feed.rootLicense (Some consumable) []
   _ <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
@@ -369,7 +371,7 @@ testConsumableLicenseDistributesOnce = do
 
 testMalformedTermsAreRefused : Script ()
 testMalformedTermsAreRefused = do
-  feed <- setup
+  feed <- setUp
   let attempt licenseType = submitMustFail feed.licensee $
         exerciseCmd feed.rootLicense Api.License_CreateSublicense with
           actor = feed.licensee, licenseType, licensees = []
@@ -385,7 +387,7 @@ testMalformedTermsAreRefused = do
 
 testSubscriptionLicenseIsRecordedNotChargedAndExpires : Script ()
 testSubscriptionLicenseIsRecordedNotChargedAndExpires = do
-  feed <- setup
+  feed <- setUp
   (_, root) <- licenseeSetup feed
   subscription <- hourSubscription
   sub <- sublicense feed.licensee feed.rootLicense (Some subscription) []
@@ -399,7 +401,7 @@ testSubscriptionLicenseIsRecordedNotChargedAndExpires = do
 
 testCreditLicenseCountsDownAndKeepsItsOrigin : Script ()
 testCreditLicenseCountsDownAndKeepsItsOrigin = do
-  feed <- setup
+  feed <- setUp
   (_, root) <- licenseeSetup feed
   sub <- sublicense feed.licensee feed.rootLicense (Some twoCredits) []
   _ <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
@@ -420,7 +422,7 @@ testCreditLicenseCountsDownAndKeepsItsOrigin = do
 -- through its grant, which a distribution fetches and leaves as it is.
 testPrepaidLicenseIsSeenThroughItsGrant : Script ()
 testPrepaidLicenseIsSeenThroughItsGrant = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   credit <- sublicense feed.consumer sub (Some twoCredits) []
   [(grantCid, grant)] <- query @LicenseGrant feed.operator
@@ -440,7 +442,7 @@ testPrepaidLicenseIsSeenThroughItsGrant = do
 
 testRevokedGrantStopsDistribution : Script ()
 testRevokedGrantStopsDistribution = do
-  feed <- setup
+  feed <- setUp
   (sub, root) <- licenseeSetup feed
   credit <- sublicense feed.consumer sub (Some twoCredits) []
   [(grantCid, _)] <- query @LicenseGrant feed.licensee
@@ -452,7 +454,7 @@ testRevokedGrantStopsDistribution = do
 
 testPrepaidLicensesCannotBeSublicensed : Script ()
 testPrepaidLicensesCannotBeSublicensed = do
-  feed <- setup
+  feed <- setUp
   subscription <- hourSubscription
   forA_ [consumable, subscription, twoCredits] $ \kind -> do
     sub <- sublicense feed.licensee feed.rootLicense (Some kind) [feed.consumer]
@@ -475,7 +477,7 @@ threeMarkers feed = do
 
 testAccountantMergesMarkers : Script ()
 testAccountantMergesMarkers = do
-  feed <- setup
+  feed <- setUp
   (sub, [m1, m2, m3]) <- threeMarkers feed
   merged <- submit feed.accountant $ exerciseCmd m1 DistributionMarker_Merge with
     actor = feed.accountant, others = [m2, m3]
@@ -489,7 +491,7 @@ testAccountantMergesMarkers = do
 
 testDistributorMergesItsOwnMarkers : Script ()
 testDistributorMergesItsOwnMarkers = do
-  feed <- setup
+  feed <- setUp
   (_, [m1, m2, m3]) <- threeMarkers feed
   merged <- submit feed.licensee $ exerciseCmd m1 DistributionMarker_Merge with
     actor = feed.licensee, others = [m2, m3]
@@ -498,7 +500,7 @@ testDistributorMergesItsOwnMarkers = do
 
 testMergedMarkerMergesAgain : Script ()
 testMergedMarkerMergesAgain = do
-  feed <- setup
+  feed <- setUp
   (sub, [m1, m2, m3]) <- threeMarkers feed
   merged <- submit feed.accountant $ exerciseCmd m1 DistributionMarker_Merge with
     actor = feed.accountant, others = [m2]
@@ -513,7 +515,7 @@ testMergedMarkerMergesAgain = do
 
 testMergeRefusesForeignMarkers : Script ()
 testMergeRefusesForeignMarkers = do
-  feed <- setup
+  feed <- setUp
   (sub, [m1, _, _]) <- threeMarkers feed
   -- A marker under another license of the same distributor.
   (_, round1) <- licenseeSetup feed
@@ -536,7 +538,7 @@ testMergeRefusesForeignMarkers = do
 
 testOnlyDistributorAndAccountantsMerge : Script ()
 testOnlyDistributorAndAccountantsMerge = do
-  feed <- setup
+  feed <- setUp
   (_, [m1, m2, _]) <- threeMarkers feed
   forA_ [feed.operator, feed.consumer, feed.stranger] $ \party ->
     submitMustFail party $ exerciseCmd m1 DistributionMarker_Merge with actor = party, others = [m2]
@@ -547,7 +549,7 @@ testOnlyDistributorAndAccountantsMerge = do
 -- active one.
 testAuditFindsTheMarkerOfACapsule : Script ()
 testAuditFindsTheMarkerOfACapsule = do
-  feed <- setup
+  feed <- setUp
   (sub, round1) <- licenseeSetup feed
   -- The accountant's audit party receives a capsule like any client.
   capsule <- submit feed.licensee $ distribute sub (Api.ByView round1) [feed.accountant]
@@ -559,7 +561,7 @@ testAuditFindsTheMarkerOfACapsule = do
 
 testMergeRefusesDuplicatesAndItself : Script ()
 testMergeRefusesDuplicatesAndItself = do
-  feed <- setup
+  feed <- setUp
   (_, [m1, m2, _]) <- threeMarkers feed
   submitMustFail feed.accountant $ exerciseCmd m1 DistributionMarker_Merge with
     actor = feed.accountant, others = [m2, m2]
@@ -575,7 +577,7 @@ settlementHead feed license = submit feed.accountant $ createCmd SettlementHead 
 
 testAccountantClosesAPeriod : Script ()
 testAccountantClosesAPeriod = do
-  feed <- setup
+  feed <- setUp
   (sub, [m1, m2, m3]) <- threeMarkers feed
   head <- settlementHead feed sub
   now <- getTime
@@ -596,7 +598,7 @@ testAccountantClosesAPeriod = do
 
 testSettlementIsBeyondTheDistributor : Script ()
 testSettlementIsBeyondTheDistributor = do
-  feed <- setup
+  feed <- setUp
   (sub, [m1, m2, m3]) <- threeMarkers feed
   head <- settlementHead feed sub
   settled <- submit feed.accountant $ exerciseCmd m1 DistributionMarker_Close with
@@ -618,7 +620,7 @@ testSettlementIsBeyondTheDistributor = do
 
 testOnlyAnAccountantCloses : Script ()
 testOnlyAnAccountantCloses = do
-  feed <- setup
+  feed <- setUp
   (sub, [m1, m2, _]) <- threeMarkers feed
   head <- settlementHead feed sub
   forA_ [feed.licensee, feed.operator, feed.stranger] $ \party ->
@@ -631,7 +633,7 @@ testOnlyAnAccountantCloses = do
 
 testSettlementsAreSequencedByTheHead : Script ()
 testSettlementsAreSequencedByTheHead = do
-  feed <- setup
+  feed <- setUp
   (sub, [m1, m2, m3]) <- threeMarkers feed
   head <- settlementHead feed sub
   first <- submit feed.accountant $ exerciseCmd m1 DistributionMarker_Close with

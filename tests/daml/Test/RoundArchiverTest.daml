@@ -3,12 +3,14 @@
 
 -- | Tests of the round archiver on rounds published through the reference
 -- implementation with the test verifier: the newest rounds stay, an older
--- round waits out its keep period, the genesis round always stays, the round
--- head and the rounds must be the archiver's definition's, and an actor other
--- than the operator cannot archive, not even with the archiver disclosed.
+-- round waits out its keep period, the genesis round always stays, the latest
+-- round and the rounds must be the archiver's definition's and signed by the
+-- operator, an older latest round only keeps more, and an actor other than
+-- the operator cannot archive, not even with the archiver disclosed.
 module Test.RoundArchiverTest where
 
 import DA.Assert ((===))
+import DA.List ((!!), last)
 import DA.Optional (isSome)
 import qualified DA.TextMap as TM
 import DA.Time (hours, minutes)
@@ -18,6 +20,7 @@ import qualified Caps.Api.CoreV1 as Api
 import Caps.Core.DataDefinition
 import Caps.Core.License (License(..))
 import Caps.RoundArchiver
+import Caps.Test.Fixtures.ForeignRound
 import Caps.Test.Fixtures.TestVerifier
 import DataStandard.DataPointV1 (PublishedDataPointView(..))
 import DataStandard.Utils (AnyValue(..), emptyMetadata)
@@ -26,12 +29,10 @@ import DataStandard.Utils (AnyValue(..), emptyMetadata)
 
 data Feed = Feed with
     operator : Party
-    licensee : Party
+    reader : Party
     definition : ContractId Api.DataDefinition
     otherDefinition : ContractId Api.DataDefinition
       -- ^ A second definition of the same operator.
-    head : ContractId Api.RoundHead
-      -- ^ The head after round 3.
     rounds : [ContractId Api.Round]
       -- ^ Rounds 0 to 3, the genesis round first, a minute apart.
     otherRound : ContractId Api.Round
@@ -45,12 +46,13 @@ keptRoundCount : Int
 keptRoundCount = 2
 
 -- | Three rounds after the genesis round, a minute apart; the ledger clock
--- stops at the third. The licensee reads the feed and observes the head,
--- so it sees the head and the rounds.
-setup : Script Feed
-setup = do
+-- stops at the third. The reader reads the feed, so it sees the round
+-- pointer and the rounds; the licensee observes the head.
+setUp : Script Feed
+setUp = do
   operator <- allocateParty "Operator"
   auditor <- allocateParty "Auditor"
+  reader <- allocateParty "Reader"
   licensee <- allocateParty "Licensee"
 
   verifierCid <- submit operator $ createCmd TestVerifier with
@@ -59,7 +61,8 @@ setup = do
     maxBehind = hours 1, maxAhead = minutes 5
   let bootstrap dataId = do
         proposal <- submit operator $ createCmd DefinitionProposal with
-          dataId, operator, auditors = [auditor], readers = [licensee], headObservers = [licensee]
+          dataId, operator, auditors = [auditor], readers = [reader]
+          headObservers = [licensee]
           verifier = toInterfaceContractId verifierCid, publishers = None, accepted = []
         accepted <- submit auditor $ exerciseCmd proposal DefinitionProposal_Accept with auditor
         submit operator $ exerciseCmd accepted DefinitionProposal_Finalize
@@ -75,15 +78,16 @@ setup = do
       genesisHead = toInterfaceContractId @Api.RoundHead headCid
   license <- rootLicense definition
   otherLicense <- rootLicense otherDefinition
-  Some genesis <- queryInterfaceContractId operator genesisHead
+  Some genesisHeadView <- queryInterfaceContractId operator genesisHead
+  Some genesis <- queryInterfaceContractId operator genesisHeadView.roundPointer
 
-  other <- publishNext operator otherLicense (toInterfaceContractId @Api.RoundHead otherHeadCid)
+  other <- publishNext operator otherLicense $
+    toInterfaceContractId @Api.RoundHead otherHeadCid
   first <- publishNext operator license genesisHead
   second <- publishNext operator license first.head
   third <- publishNext operator license second.head
   pure Feed with
-    operator, licensee, definition, otherDefinition
-    head = third.head
+    operator, reader, definition, otherDefinition
     rounds = genesis.round :: map (.round) [first, second, third]
     otherRound = other.round
 
@@ -106,9 +110,12 @@ publishNext operator license head = do
 createArchiver feed definition keepPeriod = submit feed.operator $ createCmd RoundArchiver with
   operator = feed.operator, definition, keptRounds = keptRoundCount, keepPeriod
 
--- | Archive `rounds` as `actor` against the feed's head.
+-- | Archive `rounds` as `actor`, naming the feed's newest round as the latest.
+archiveAs
+  : Feed -> Party -> ContractId RoundArchiver -> [ContractId Api.Round]
+  -> Commands [ContractId Api.Round]
 archiveAs feed actor archiver rounds = exerciseCmd archiver RoundArchiver_Archive with
-  actor, roundHead = feed.head, rounds
+  actor, latest = last feed.rounds, rounds
 
 -- | Whether the operator still sees each of the feed's rounds.
 active feed = mapA (fmap isSome . queryInterfaceContractId feed.operator) feed.rounds
@@ -117,7 +124,7 @@ active feed = mapA (fmap isSome . queryInterfaceContractId feed.operator) feed.r
 
 testKeepsTheNewestRounds : Script ()
 testKeepsTheNewestRounds = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   -- Two minutes on, every round is past the keep period; rounds 2 and 3
   -- stay only as the 2 newest, round 1 goes.
@@ -129,7 +136,7 @@ testKeepsTheNewestRounds = do
 
 testKeepsTheGenesisRound : Script ()
 testKeepsTheGenesisRound = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   -- Round 0 is three rounds behind round 3 and three minutes old, but the
   -- genesis round always stays.
@@ -140,7 +147,7 @@ testKeepsTheGenesisRound = do
 
 testWaitsOutTheKeepPeriod : Script ()
 testWaitsOutTheKeepPeriod = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 3)
   -- Round 1 is two minutes old, within a three-minute keep period.
   kept <- submit feed.operator $ archiveAs feed feed.operator archiver (drop 1 feed.rounds)
@@ -151,23 +158,71 @@ testWaitsOutTheKeepPeriod = do
 
 testRefusesNoKeptRounds : Script ()
 testRefusesNoKeptRounds = do
-  feed <- setup
-  -- Keeping no round would let the head's own round go.
+  feed <- setUp
+  -- Keeping no round would let the latest round go.
   submitMustFail feed.operator $ createCmd RoundArchiver with
     operator = feed.operator, definition = feed.definition, keptRounds = 0, keepPeriod = minutes 1
 
-testRejectsAnotherDefinitionsHead : Script ()
-testRejectsAnotherDefinitionsHead = do
-  feed <- setup
-  -- An archiver of the second definition refuses the first one's head.
-  archiver <- createArchiver feed feed.otherDefinition (minutes 1)
-  submitMustFail feed.operator $ archiveAs feed feed.operator archiver feed.rounds
+testRejectsAnotherDefinitionsLatest : Script ()
+testRejectsAnotherDefinitionsLatest = do
+  feed <- setUp
+  archiver <- createArchiver feed feed.definition $ minutes 1
+  passTime $ minutes 2
+  -- A round of the second definition says nothing of this one's rounds.
+  submitMustFail feed.operator $ exerciseCmd archiver RoundArchiver_Archive with
+    actor = feed.operator, latest = feed.otherRound, rounds = feed.rounds
   remaining <- active feed
   remaining === [True, True, True, True]
 
+-- A round of another package shown to the operator may claim any number:
+-- this one claims round 1000, which would make rounds 1 to 3 old enough to
+-- go. The archiver goes by who signed the round it is told is the latest.
+testRejectsALatestTheOperatorDidNotSign : Script ()
+testRejectsALatestTheOperatorDidNotSign = do
+  feed <- setUp
+  archiver <- createArchiver feed feed.definition $ minutes 1
+  stranger <- allocateParty "Stranger"
+  Some real <- queryInterfaceContractId feed.operator $ last feed.rounds
+  forged <- submit stranger $ createCmd ForeignRound with
+    owner = stranger, observers = [feed.operator]
+    shown = real with roundNumber = 1000
+  passTime $ minutes 2
+  submitMustFail feed.operator $ exerciseCmd archiver RoundArchiver_Archive with
+    actor = feed.operator, latest = toInterfaceContractId forged
+    rounds = feed.rounds
+  remaining <- active feed
+  remaining === [True, True, True, True]
+
+-- The archiver exercises `Round_Archive` with its actor, so a round of
+-- another package would run its own archive method with the operator's
+-- authority. The archiver takes only rounds the operator signed.
+testRejectsARoundTheOperatorDidNotSign : Script ()
+testRejectsARoundTheOperatorDidNotSign = do
+  feed <- setUp
+  archiver <- createArchiver feed feed.definition $ minutes 1
+  stranger <- allocateParty "Stranger"
+  Some first <- queryInterfaceContractId feed.operator $ feed.rounds !! 1
+  forged <- submit stranger $ createCmd ForeignRound with
+    owner = stranger, observers = [feed.operator], shown = first
+  passTime $ minutes 2
+  submitMustFail feed.operator $
+    archiveAs feed feed.operator archiver [toInterfaceContractId forged]
+
+-- Naming an older round as the latest only keeps more: counted from round
+-- 2, round 1 is one of the 2 newest and stays.
+testAnOlderLatestKeepsMore : Script ()
+testAnOlderLatestKeepsMore = do
+  feed <- setUp
+  archiver <- createArchiver feed feed.definition $ minutes 1
+  passTime $ minutes 2
+  archived <- submit feed.operator $
+    exerciseCmd archiver RoundArchiver_Archive with
+      actor = feed.operator, latest = feed.rounds !! 2, rounds = feed.rounds
+  archived === []
+
 testRejectsAnotherDefinitionsRound : Script ()
 testRejectsAnotherDefinitionsRound = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
   -- A round of the second definition among the first one's fails the whole
   -- archive, the stale round 1 included.
@@ -177,12 +232,13 @@ testRejectsAnotherDefinitionsRound = do
 
 testOnlyTheOperatorArchives : Script ()
 testOnlyTheOperatorArchives = do
-  feed <- setup
+  feed <- setUp
   archiver <- createArchiver feed feed.definition (minutes 1)
-  -- The licensee sees the head and the rounds; with the archiver disclosed
-  -- it still cannot archive, since a round admits only the operator.
+  -- The reader sees the round pointer and the rounds; with the archiver
+  -- disclosed it still cannot archive, since a round admits only the
+  -- operator.
   Some archiverDisclosure <- queryDisclosure feed.operator archiver
-  submitMustFail (actAs feed.licensee <> disclose archiverDisclosure) $
-    archiveAs feed feed.licensee archiver feed.rounds
+  submitMustFail (actAs feed.reader <> disclose archiverDisclosure) $
+    archiveAs feed feed.reader archiver feed.rounds
   remaining <- active feed
   remaining === [True, True, True, True]

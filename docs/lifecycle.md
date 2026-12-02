@@ -1,10 +1,10 @@
 # Lifecycle and retention
 
 How each contract of a CAPS deployment is created, replaced and retired,
-and what has to be kept for how long. The interfaces fix where a round and
-a capsule may come from and nothing about retirement; this document
-describes the reference implementation and the retention a deployment has
-to decide on. [data-model.md](data-model.md) has the
+and what has to be kept for how long. The interfaces fix where a round, a
+round pointer and a capsule may come from and nothing about retirement;
+this document describes the reference implementation and the retention a
+deployment has to decide on. [data-model.md](data-model.md) has the
 summary table; [governance.md](governance.md) covers who may pause and
 replace the parties on the publication path.
 
@@ -16,8 +16,8 @@ head's observers, the verifier and the admitted publishers. Each auditor
 exercises `DefinitionProposal_Accept`; the operator exercises
 `DefinitionProposal_Finalize` once every auditor has, which creates in one
 transaction the `DataDefinition`, the genesis round (number 0, the
-bootstrap time, an empty commitment, no capsule) and the first `RoundHead`
-pointing at it. No partial bootstrap can exist.
+bootstrap time, an empty commitment, no capsule), the `RoundPointer` at it
+and the first `RoundHead`. No partial bootstrap can exist.
 
 **Replacement.** A definition's view is constant for its life. Changing
 the verifier, the data id, the auditors or the readers is a new
@@ -35,12 +35,12 @@ back: an auditor that changes its mind asks the operator to cancel.
 ## The readers
 
 **One party, hosted on read nodes.** The readers of a definition are named
-at bootstrap and observe the definition, the canonical verifier and every
-round, and every stakeholder of a contract sees its full observer list, so
-a definition that named each consumer as a reader would show every
-consumer to every other. The reference deployment therefore names one
-readers party: a public party, as Daml applications call a party that
-holds what every user may read, that is
+at bootstrap and observe the definition, the canonical verifier, the round
+pointer and every round, and every stakeholder of a contract sees its full
+observer list, so a definition that named each consumer as a reader would
+show every consumer to every other. The reference deployment therefore
+names one readers party: a public party, as Daml applications call a party
+that holds what every user may read, that is
 [multi-hosted](https://docs.canton.network/appdev/deep-dives/multi-hosting)
 on
 [observing participant nodes](https://docs.canton.network/overview/reference/external-party).
@@ -53,8 +53,11 @@ those are
 which is why a consumer's own participant must not host it. A node with
 observation permission receives the party's transactions and can neither
 submit nor confirm for it, and a party hosted with that permission alone
-is purely observing, so a read node that is down delays no publication
-and no settlement.
+is purely observing, so a read node that is down delays no publication and
+no settlement, but those of a party that was to take a contract from it by
+disclosure: a publisher that is no reader takes the round pointer from a
+read node before every round
+([implementer-guide.md](implementer-guide.md)).
 
 **Fixed for the definition, open to consumers.** A definition's view is
 constant for its life, so its readers cannot change. With a readers party
@@ -79,17 +82,22 @@ A transaction that must rest on the ledger's own round exercises
 built from the created event and its blob as the read node returns them;
 a plain fetch would fail, since it needs a stakeholder among its
 authorizers and disclosure gives sight of a contract, not that authority.
+One that must rest on the latest round exercises `RoundPointer_Fetch` on
+the round pointer in the same way: a publication, a pause or a resume
+consumes the pointer, so the transaction commits only while the pointer it
+took is the live one.
 
 **How many read nodes.** Each read node holds every round under retention
-and receives every publication, one small contract per round, so the
-traffic a node adds is small next to the reads, which grow with the
-consumers and not with the nodes. The number is a choice between the
-independence a consumer can check against and the nodes somebody has to
-run. Changing the read nodes is a topology change signed by the party's
-namespace owner and by the node that joins, not a new definition; changing
-the readers party is. A node that joins receives the rounds published from
-then on; the earlier ones reach it only through Canton's party
-replication, an export and import of the party's active contracts.
+and receives every publication, one small contract per round and the
+replacement of the round pointer, so the traffic a node adds is small next
+to the reads, which grow with the consumers and not with the nodes. The
+number is a choice between the independence a consumer can check against
+and the nodes somebody has to run. Changing the read nodes is a topology
+change signed by the party's namespace owner and by the node that joins,
+not a new definition; changing the readers party is. A node that joins
+receives the rounds published from then on; the earlier ones reach it only
+through Canton's party replication, an export and import of the party's
+active contracts.
 
 **Where the list is not confidential**, as for a public market feed, a
 deployment may name the consumers as readers directly; each then reads
@@ -98,16 +106,17 @@ from its own participant, with no read node and no disclosure.
 ## The round chain
 
 **Publication.** Every `RoundHead_CreateRound` consumes the head and
-creates the round, the successor head and the root capsule. The live head
-is the only one; a publisher that loses the race gets a failed submission
-and nothing is created, re-reads the head and resubmits. `RoundHead_Pause`
-and `RoundHead_Resume` consume and re-create the head as well, so a
-publisher racing a pause fails and retries against the new head. A reader
-does not observe the head, since an observer of the consumed head would
-witness every publication in full, so it cannot read `isPaused`; a
-deployment that wants its readers to tell a pause from an outage announces
-the pause with a contract of its own, observed by the readers, created
-with the pause and archived with the resume, with nothing beneath either.
+creates the round, the successor head and the root capsule, and replaces
+the round pointer with one at the new round. The live head is the only
+one; a publisher that loses the race gets a failed submission and nothing
+is created, re-reads the head and resubmits. `RoundHead_Pause` and
+`RoundHead_Resume` consume and re-create the head as well, so a publisher
+racing a pause fails and retries against the new head; in the same
+transaction they re-create the round pointer with the head's new
+`isPaused`. A reader does not observe the head, since an observer of the
+consumed head would witness every publication in full: it reads the round
+pointer for the latest round and for `isPaused`, which is how it tells a
+pause from an outage.
 
 **Rounds are never replaced.** A round is referenced by number, not by
 contract id, by every capsule of that number; a consumer verifies a capsule
@@ -122,18 +131,18 @@ smallest of the counts in [costs.md](costs.md). Nothing retires a round
 unless the operator runs an archiver, which a deployment meant to run for
 long needs. A round is co-signed by the auditors, so nobody archives one
 directly: `Round_Archive` carries their authority from the round and
-admits the operator alone.
-When no capsule may point at a round any more is an archiver's rule, as for
-capsules; `caps-round-archiver` applies the capsule archiver's, counting
-from the head's latest round, which it never takes, and always keeps the
-genesis round. Neither is a
-need of the ledger: the head carries the latest round's number and fixing
-time, so publication fetches no round and retiring the latest one, or the
-genesis round, stops nothing. The operator's
-automation finds rounds by number through the Ledger API, since the
-operator sees them all; nothing on the ledger has to link a capsule to its
-round's contract id. A consumer must be told that canonicality is
-verifiable within the retention window only.
+admits the operator alone. When no capsule may point at a round any more
+is an archiver's rule, as for capsules; `caps-round-archiver` applies the
+capsule archiver's, counting from the round the operator names as the
+latest, which it never takes, and always keeps the genesis round. Neither
+is a need of the ledger: the head carries the latest round's number and
+fixing time, so publication fetches no round and retiring the latest one,
+or the genesis round, stops no publication. Naming an older round only
+keeps more, and the archive fails on a round the operator did not sign.
+The operator's automation finds rounds by number through the Ledger API,
+since the operator sees them all; nothing on the ledger has to link a
+capsule to its round's contract id. A consumer must be told that
+canonicality is verifiable within the retention window only.
 
 **Possible extension: round compaction.** A deployment that wants the
 hashes and fixing times of older rounds kept on the ledger without a
@@ -284,6 +293,7 @@ integration on the monorepo side is built this way.
 | `DataDefinition` | the data set is retired, and its last capsule's retention has passed | operator and auditors |
 | canonical `Verifier` | as the definition that names it | operator, its sole signatory |
 | `RoundHead` | replaced on every round, pause and resume; never kept | the ledger |
+| `RoundPointer` | replaced on every round, pause and resume; never kept | the ledger |
 | `Round` | as long as a capsule of its number may be verified; the genesis round always | operator, through its archiver |
 | `Capsule` | as the round, counted from each distributor's newest capsule | each distributor, through its archiver |
 | `License` | revoked by the licensor or the operator; an expired one lingers until then; a consumable or credit license, by its last distribution | licensor, operator; the owner's distribution |

@@ -5,23 +5,24 @@
 -- definition. Generic over the oracle: every vendor-specific check goes
 -- through the definition's canonical `Verifier`.
 --
--- A publication touches three existing contracts: the head it consumes, the
--- verifier and the root license. Every contract used in a transaction must
--- be visible to the submitter's participant, so publishing is open to
--- whoever sees all three: the operator and the head's observers by
--- observation (provided the verifier's template makes them observers too),
--- anyone else by explicit disclosure. Where the verifier names attestation
--- keys, a publisher also needs an attestation by one of them.
+-- A publication touches four existing contracts: the head it consumes, its
+-- round pointer, the verifier and the root license. Every contract used in
+-- a transaction must be visible to the submitter's participant, so
+-- publishing is open to whoever sees all four: the operator by observation,
+-- the head's observers by observation where they are readers too and the
+-- verifier's template makes them observers, anyone else by explicit
+-- disclosure. Where the verifier names attestation keys, a publisher also
+-- needs an attestation by one of them.
 --
 -- The head is consumed by every publication, and an observer of a consumed
 -- contract is an informee of the exercise and witnesses everything under
 -- it, the root capsule included. The head's observers are therefore kept
--- within the root capsule's audience; the readers observe the rounds, not
--- the head.
--- The root license is read through its interface only, so any License
--- implementation can serve as the root license. The head carries the
--- latest round's number and fixing time itself, so no round is fetched:
--- retiring any round, the latest included, never stops publication.
+-- within the root capsule's audience; the readers observe the rounds and
+-- the round pointer, not the head. The root license is read through its
+-- interface only, so any License implementation can serve as the root
+-- license. The head carries the latest round's number and fixing time
+-- itself, so no round is fetched: retiring any round, the latest included,
+-- never stops publication.
 module Caps.Core.RoundHead where
 
 import DA.Optional (whenSome)
@@ -29,13 +30,15 @@ import DA.Optional (whenSome)
 import qualified Caps.Api.CoreV1 as Api
 import Caps.Core.Capsule (Capsule(..))
 import Caps.Core.Round (Round(..))
+import Caps.Core.RoundPointer (RoundPointer(..))
 
 template RoundHead
   with
     definition : ContractId Api.DataDefinition
-    round : ContractId Api.Round
-      -- ^ The latest round; the genesis round right after bootstrap. A
-      -- pointer only: publication does not fetch it.
+    roundPointer : ContractId Api.RoundPointer
+      -- ^ What the readers see in place of the head: the latest round, its
+      -- number and `isPaused`, replaced by every publication, pause and
+      -- resume.
     roundNumber : Int
       -- ^ The latest round's number.
     timestamp : Time
@@ -64,7 +67,8 @@ template RoundHead
     observer observers
 
     interface instance Api.RoundHead for RoundHead where
-      view = Api.RoundHeadView with definition, round, roundNumber, isPaused
+      view = Api.RoundHeadView with
+        definition, roundPointer, roundNumber, isPaused
 
       roundHead_createRoundImpl _self arg = do
         assertMsg "publication is paused" $ not isPaused
@@ -144,8 +148,17 @@ template RoundHead
           auditors
           readers
           attestation = arg.attestation
-        newHead <- create this with
+        archive roundPointer
+        newPointer <- create RoundPointer with
+          definition
           round = toInterfaceContractId newRound
+          roundNumber = newNumber
+          isPaused
+          operator
+          auditors
+          readers
+        newHead <- create this with
+          roundPointer = toInterfaceContractId newPointer
           roundNumber = newNumber
           timestamp = fixingTime
         capsule <- create Capsule with
@@ -166,7 +179,18 @@ template RoundHead
         auditor : Party
       controller auditor
       do assertMsg "not an auditor" $ auditor `elem` auditors
-         create this with isPaused = True
+         pointer <- view <$> fetch roundPointer
+         archive roundPointer
+         newPointer <- create RoundPointer with
+           definition
+           round = pointer.round
+           roundNumber
+           isPaused = True
+           operator
+           auditors
+           readers
+         create this with
+           isPaused = True, roundPointer = toInterfaceContractId newPointer
 
     -- | Resume publication.
     choice RoundHead_Resume : ContractId RoundHead
@@ -174,4 +198,15 @@ template RoundHead
         auditor : Party
       controller auditor
       do assertMsg "not an auditor" $ auditor `elem` auditors
-         create this with isPaused = False
+         pointer <- view <$> fetch roundPointer
+         archive roundPointer
+         newPointer <- create RoundPointer with
+           definition
+           round = pointer.round
+           roundNumber
+           isPaused = False
+           operator
+           auditors
+           readers
+         create this with
+           isPaused = False, roundPointer = toInterfaceContractId newPointer

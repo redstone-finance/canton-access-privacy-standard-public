@@ -27,6 +27,7 @@ import Daml.Script
 import qualified Caps.Api.CoreV1 as Api
 import Caps.Core.DataDefinition
 import Caps.Core.License (License(..))
+import Caps.Core.RoundPointer (RoundPointer(..))
 import Caps.Test.Fixtures.Signatures (malformedDerSignatures)
 import Caps.Verifier.RedStone
 import Caps.Verifier.RedStone.Internal.Verification (attestationMessage)
@@ -109,8 +110,8 @@ data Feed = Feed with
 -- | A feed whose canonical verifier is a `RedStoneVerifier` over the test
 -- node keys with a 3-of-3 threshold. The ledger clock is set a minute before
 -- the vectors' fixing time, so the genesis round precedes it.
-setup : Script Feed
-setup = do
+setUp : Script Feed
+setUp = do
   setTime (addRelTime fixingTime (negate (minutes 1)))
   operator <- allocateParty "Operator"
   auditor <- allocateParty "Auditor"
@@ -127,8 +128,8 @@ setup = do
   let verifier = toInterfaceContractId @Api.Verifier verifierCid
 
   proposal <- submit operator $ createCmd DefinitionProposal with
-    dataId = "BTC,ETH", operator, auditors = [auditor], readers = [reader, licensee], verifier
-    headObservers = [licensee], publishers = None, accepted = []
+    dataId = "BTC,ETH", operator, auditors = [auditor], readers = [reader]
+    verifier, headObservers = [licensee], publishers = None, accepted = []
   accepted <- submit auditor $ exerciseCmd proposal DefinitionProposal_Accept with auditor
   (definitionCid, headCid) <- submit operator $ exerciseCmd accepted DefinitionProposal_Finalize
   let definition = toInterfaceContractId @Api.DataDefinition definitionCid
@@ -216,7 +217,7 @@ verifyFreshnessAt feed verifier c asOf =
 
 testVerifiesFullPayload : Script ()
 testVerifiesFullPayload = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
   (ownVerifier, result) <- verifyAsClient feed c
   result === Api.Verified expectedDataHash
@@ -227,32 +228,32 @@ testVerifiesFullPayload = do
 
 testRejectsBelowThreshold : Script ()
 testRejectsBelowThreshold = do
-  feed <- setup
+  feed <- setUp
   verifyAsClientRejects feed $ content feed payloadTwoSigners
 
 testRejectsForeignSigner : Script ()
 testRejectsForeignSigner = do
-  feed <- setup
+  feed <- setUp
   -- Two authentic packages plus one from a key outside the signer set: the
   -- quorum of three is not reached.
   verifyAsClientRejects feed $ content feed payloadForeignThird
 
 testRejectsTamperedValue : Script ()
 testRejectsTamperedValue = do
-  feed <- setup
+  feed <- setUp
   -- One nibble of a signed value changed: that package's signature no longer
   -- matches any signer.
   verifyAsClientRejects feed $ content feed payloadTampered
 
 testRejectsConflictingSigner : Script ()
 testRejectsConflictingSigner = do
-  feed <- setup
+  feed <- setUp
   -- The same signer submitting two different values for a feed.
   verifyAsClientRejects feed $ content feed payloadConflicting
 
 testRejectsWrongAggregate : Script ()
 testRejectsWrongAggregate = do
-  feed <- setup
+  feed <- setUp
   let c = (content feed payloadFull) with
         dataPoint = dataPoint feed.operator fixingTime
           (TM.insert "BTC" (AVDecimal 50000.5) medianValues)
@@ -263,7 +264,7 @@ testRejectsWrongAggregate = do
 -- the same content.
 testRejectsPartialDataPoint : Script ()
 testRejectsPartialDataPoint = do
-  feed <- setup
+  feed <- setUp
   let c = (content feed payloadFull) with
         dataPoint = dataPoint feed.operator fixingTime (TM.delete "ETH" medianValues)
   (_, result) <- verifyAsClient feed c
@@ -275,7 +276,7 @@ testRejectsPartialDataPoint = do
 -- the two.
 testRejectsWrongSchemaVersion : Script ()
 testRejectsWrongSchemaVersion = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
       relabelled = c with dataPoint = c.dataPoint with schemaVersion = "redstone-2"
   (ownVerifier, result) <- verifyAsClient feed relabelled
@@ -289,7 +290,7 @@ testRejectsWrongSchemaVersion = do
 -- capsule signatory's annotation, which both checks pass over.
 testMetadataIsNotVerified : Script ()
 testMetadataIsNotVerified = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
       annotations = Metadata with values = TM.fromList [("redstone.finance/source", "gateway")]
       annotated = c with dataPoint = c.dataPoint with metadata = annotations
@@ -302,7 +303,7 @@ testMetadataIsNotVerified = do
 
 testRejectsWrongFixingTime : Script ()
 testRejectsWrongFixingTime = do
-  feed <- setup
+  feed <- setUp
   let c = (content feed payloadFull) with
         dataPoint = dataPoint feed.operator (addRelTime fixingTime (seconds 1)) medianValues
   (_, result) <- verifyAsClient feed c
@@ -313,7 +314,7 @@ testRejectsWrongFixingTime = do
 -- later as the next round.
 testRejectsFractionalFixingTime : Script ()
 testRejectsFractionalFixingTime = do
-  feed <- setup
+  feed <- setUp
   forA_ [1, 999] $ \micros -> do
     let c = (content feed payloadFull) with
           dataPoint = dataPoint feed.operator (addRelTime fixingTime (microseconds micros)) medianValues
@@ -322,7 +323,7 @@ testRejectsFractionalFixingTime = do
 
 testRejectsMalformedPayload : Script ()
 testRejectsMalformedPayload = do
-  feed <- setup
+  feed <- setUp
   (_, notHex) <- verifyAsClient feed $ content feed "zz"
   notHex === Api.Rejected ["malformed RedStone payload: Payload is not a valid hex string"]
   (_, noMarker) <- verifyAsClient feed $ content feed "ffffffffffffffffffffffffffffff"
@@ -332,7 +333,7 @@ testRejectsMalformedPayload = do
 
 testRejectsWrongRound : Script ()
 testRejectsWrongRound = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
   (ownVerifier, _) <- verifyAsClient feed c
   let round = capsuleRound feed
@@ -350,7 +351,7 @@ testRejectsWrongRound = do
 
 testRejectsUnattestedRound : Script ()
 testRejectsUnattestedRound = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
   (ownVerifier, _) <- verifyAsClient feed c
   let round = capsuleRound feed
@@ -376,7 +377,7 @@ attestationVectorSignature = "3045022100bdbe3c37aa32885baedc4f3b6a6fdf3064ccb841
 
 testAttestationVector : Script ()
 testAttestationVector = do
-  feed <- setup
+  feed <- setUp
   let round = capsuleRound feed
       key :: _ = testSigners
   attestationMessage round === attestationVectorDigest
@@ -392,7 +393,7 @@ testAttestationVector = do
 -- case.
 testAcceptsAttestationKeyFormats : Script ()
 testAcceptsAttestationKeyFormats = do
-  feed <- setup
+  feed <- setUp
   round <- attest feed (capsuleRound feed)
   let der = feed.attester.publicKey
   forA_ [signersFormat feed.attester, T.drop 48 der, der, T.asciiToUpper der] $ \key -> do
@@ -404,7 +405,7 @@ testAcceptsAttestationKeyFormats = do
 -- also carries no attestation gets both reasons.
 testRejectsMalformedAttestationKey : Script ()
 testRejectsMalformedAttestationKey = do
-  feed <- setup
+  feed <- setUp
   round <- attest feed (capsuleRound feed)
   forA_ ["zz", T.drop 50 feed.attester.publicKey, feed.attester.publicKey <> "00"] $ \key -> do
     result <- verifyRoundWith feed [key] round
@@ -418,7 +419,7 @@ testRejectsMalformedAttestationKey = do
 -- key.
 testRejectsMalformedAttestation : Script ()
 testRejectsMalformedAttestation = do
-  feed <- setup
+  feed <- setUp
   let round = capsuleRound feed
       -- Key 1's signature over its package in `payloadFull`.
       nodeSignature = "246bb043828e9ace345e79dca7f457a6029fa190d99cb2ba7ccced521ab9056a59f03d1074528012e05caf9b98f48cac66dcc8f67561658673ce1d69a6cc398c1b"
@@ -433,7 +434,7 @@ testRejectsMalformedAttestation = do
 -- fails an attested one, whose attestation nobody could check.
 testRejectsAttestationWithoutKeys : Script ()
 testRejectsAttestationWithoutKeys = do
-  feed <- setup
+  feed <- setUp
   unattested <- verifyRoundWith feed [] (capsuleRound feed)
   unattested === Api.Passed
   round <- attest feed (capsuleRound feed)
@@ -442,7 +443,7 @@ testRejectsAttestationWithoutKeys = do
 
 testRejectsRoundOfAnotherDefinition : Script ()
 testRejectsRoundOfAnotherDefinition = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
   (ownVerifier, _) <- verifyAsClient feed c
   -- The other definition has a canonical verifier, and an attestation key,
@@ -454,7 +455,8 @@ testRejectsRoundOfAnotherDefinition = do
     schemaVersion = testSchemaVersion, attestationKeys = [signersFormat otherAttester]
     maxBehind = hours 1, maxAhead = minutes 5
   proposal <- submit feed.operator $ createCmd DefinitionProposal with
-    dataId = "SOL", operator = feed.operator, auditors = [], readers = [], headObservers = []
+    dataId = "SOL", operator = feed.operator, auditors = []
+    readers = [feed.reader], headObservers = []
     verifier = toInterfaceContractId otherVerifier, publishers = None, accepted = []
   (otherDefinition, _) <- submit feed.operator $ exerciseCmd proposal DefinitionProposal_Finalize
   round <- attest feed (capsuleRound feed) with definition = toInterfaceContractId otherDefinition
@@ -464,7 +466,7 @@ testRejectsRoundOfAnotherDefinition = do
 
 testFreshness : Script ()
 testFreshness = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
   (ownVerifier, _) <- verifyAsClient feed c
   let freshnessAt asOf = submit feed.client $ exerciseCmd ownVerifier Api.Verifier_VerifyFreshness with
@@ -478,7 +480,7 @@ testFreshness = do
 
 testFreshnessAcceptsWindowEdges : Script ()
 testFreshnessAcceptsWindowEdges = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
   (ownVerifier, _) <- verifyAsClient feed c
   forA_ [addRelTime fixingTime (hours 1), addRelTime fixingTime (negate (minutes 5))] $ \asOf -> do
@@ -487,7 +489,7 @@ testFreshnessAcceptsWindowEdges = do
 
 testFreshnessRejectsBeyondWindowEdges : Script ()
 testFreshnessRejectsBeyondWindowEdges = do
-  feed <- setup
+  feed <- setUp
   let c = content feed payloadFull
   (ownVerifier, _) <- verifyAsClient feed c
   forA_
@@ -501,21 +503,33 @@ testFreshnessRejectsBeyondWindowEdges = do
 
 testPublishAndDistributeRedStoneRound : Script ()
 testPublishAndDistributeRedStoneRound = do
-  feed <- setup
+  feed <- setUp
   setTime (addRelTime fixingTime (seconds 10))
   attested <- attest feed (capsuleRound feed)
-  result <- submit feed.licensee $ exerciseCmd feed.head Api.RoundHead_CreateRound with
-    actor = feed.licensee, content = content feed payloadFull, attestation = attested.attestation
+  -- The licensee observes the head and is no reader, so it publishes with
+  -- the live round pointer disclosed.
+  let livePointer = do
+        [(pointer, _)] <- query @RoundPointer feed.reader
+        Some pointerDisc <- queryDisclosure feed.reader pointer
+        pure pointerDisc
+  pointer1 <- livePointer
+  result <- submit (actAs feed.licensee <> disclose pointer1) $
+    exerciseCmd feed.head Api.RoundHead_CreateRound with
+      actor = feed.licensee, content = content feed payloadFull
+      attestation = attested.attestation
   Some roundView <- queryInterfaceContractId feed.reader result.round
   roundView.roundNumber === 1
   roundView.timestamp === fixingTime
   roundView.dataHash === expectedDataHash
 
   -- A forged payload cannot become a round.
-  submitMustFail feed.licensee $ exerciseCmd result.head Api.RoundHead_CreateRound with
-    actor = feed.licensee, attestation = None
-    content = (content feed payloadTampered) with
-      dataPoint = dataPoint feed.operator (addRelTime fixingTime (seconds 1)) medianValues
+  pointer2 <- livePointer
+  submitMustFail (actAs feed.licensee <> disclose pointer2) $
+    exerciseCmd result.head Api.RoundHead_CreateRound with
+      actor = feed.licensee, attestation = None
+      content = (content feed payloadTampered) with
+        dataPoint = dataPoint feed.operator
+          (addRelTime fixingTime (seconds 1)) medianValues
 
   -- The licensee distributes the root capsule; the client verifies it on
   -- its own verifier against the round it reads.
@@ -546,7 +560,7 @@ testPublishAndDistributeRedStoneRound = do
 -- nodes signed and commits to it as the generator computed.
 testVerifiesProductionPayload : Script ()
 testVerifiesProductionPayload = do
-  feed <- setup
+  feed <- setUp
   own <- submit feed.client $ createCmd RedStoneVerifier with
     owner = feed.client, observers = []
     signers = redstone_primary_prod_public_keys, signerCountThreshold = 3

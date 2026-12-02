@@ -18,6 +18,7 @@ import Daml.Script
 import qualified Caps.Api.CoreV1 as Api
 import Caps.Core.DataDefinition
 import Caps.Core.License (License(..))
+import Caps.Core.RoundPointer (RoundPointer(..))
 import Caps.Test.Fixtures.Signatures (malformedDerSignatures)
 import Caps.Verifier.DataStandard
 import Caps.Verifier.DataStandard.Internal.Verification (attestationMessage, envelope)
@@ -56,8 +57,8 @@ data Feed = Feed with
 -- generated node keys with a 2-of-3 threshold and a one-hour window. The
 -- ledger clock is set a minute before the fixing time, so the genesis round
 -- precedes it.
-setup : Script Feed
-setup = do
+setUp : Script Feed
+setUp = do
   setTime (addRelTime fixingTime (negate (minutes 1)))
   operator <- allocateParty "Operator"
   auditor <- allocateParty "Auditor"
@@ -75,8 +76,8 @@ setup = do
   let verifier = toInterfaceContractId @Api.Verifier verifierCid
 
   proposal <- submit operator $ createCmd DefinitionProposal with
-    dataId = "BTC,ETH", operator, auditors = [auditor], readers = [reader, licensee], verifier
-    headObservers = [licensee], publishers = None, accepted = []
+    dataId = "BTC,ETH", operator, auditors = [auditor], readers = [reader]
+    verifier, headObservers = [licensee], publishers = None, accepted = []
   accepted <- submit auditor $ exerciseCmd proposal DefinitionProposal_Accept with auditor
   (definitionCid, headCid) <- submit operator $ exerciseCmd accepted DefinitionProposal_Finalize
   let definition = toInterfaceContractId @Api.DataDefinition definitionCid
@@ -169,7 +170,7 @@ verifyFreshnessAt feed verifier c asOf =
 
 testVerifiesFullQuorum : Script ()
 testVerifiesFullQuorum = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   (ownVerifier, result) <- verifyAsClient feed c
   result === Api.Verified (expectedDataHash feed c)
@@ -180,21 +181,21 @@ testVerifiesFullQuorum = do
 
 testVerifiesAtThreshold : Script ()
 testVerifiesAtThreshold = do
-  feed <- setup
+  feed <- setUp
   c <- signedContent feed (dataPoint feed.operator fixingTime medianValues) expiresAt (take 2 feed.keys)
   (_, result) <- verifyAsClient feed c
   result === Api.Verified (expectedDataHash feed c)
 
 testRejectsBelowThreshold : Script ()
 testRejectsBelowThreshold = do
-  feed <- setup
+  feed <- setUp
   c <- signedContent feed (dataPoint feed.operator fixingTime medianValues) expiresAt (take 1 feed.keys)
   (_, result) <- verifyAsClient feed c
   result === Api.Rejected ["signer quorum not reached: 1 of 2"]
 
 testRejectsForeignSignature : Script ()
 testRejectsForeignSignature = do
-  feed <- setup
+  feed <- setUp
   foreign <- secp256k1generatekeypair
   c <- signedContent feed (dataPoint feed.operator fixingTime medianValues) expiresAt (take 1 feed.keys ++ [foreign])
   (_, result) <- verifyAsClient feed c
@@ -205,7 +206,7 @@ testRejectsForeignSignature = do
 -- around anything but two scalars.
 testRejectsMalformedSignature : Script ()
 testRejectsMalformedSignature = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   let withSignature extra = case c.payload of
         AVMap fields | Some (AVList signed) <- TM.lookup "signatures" fields ->
@@ -217,7 +218,7 @@ testRejectsMalformedSignature = do
 
 testRejectsDuplicateSigner : Script ()
 testRejectsDuplicateSigner = do
-  feed <- setup
+  feed <- setUp
   -- The same node signing twice counts once.
   c <- signedContent feed (dataPoint feed.operator fixingTime medianValues) expiresAt (take 1 feed.keys ++ take 1 feed.keys)
   (_, result) <- verifyAsClient feed c
@@ -225,7 +226,7 @@ testRejectsDuplicateSigner = do
 
 testRejectsTamperedValues : Script ()
 testRejectsTamperedValues = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   let tampered = c with dataPoint = dataPoint feed.operator fixingTime (TM.insert "BTC" (AVDecimal 50000.5) medianValues)
   (_, result) <- verifyAsClient feed tampered
@@ -235,7 +236,7 @@ testRejectsTamperedValues = do
 
 testRejectsWrongFixingTime : Script ()
 testRejectsWrongFixingTime = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   -- The fixing time is signed: a data point re-presented a second later is
   -- not the signed one.
@@ -247,7 +248,7 @@ testRejectsWrongFixingTime = do
 
 testRejectsWrongSchema : Script ()
 testRejectsWrongSchema = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   let reschemed = c with dataPoint = c.dataPoint with schemaVersion = "caps-2"
   (_, result) <- verifyAsClient feed reschemed
@@ -259,7 +260,7 @@ testRejectsWrongSchema = do
 -- capsule signatory's annotation, which the check passes over.
 testMetadataIsNotVerified : Script ()
 testMetadataIsNotVerified = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   let annotated = c with
         dataPoint = c.dataPoint with
@@ -269,14 +270,14 @@ testMetadataIsNotVerified = do
 
 testRejectsPublishedAfterExpiry : Script ()
 testRejectsPublishedAfterExpiry = do
-  feed <- setup
+  feed <- setUp
   c <- signedContent feed (dataPoint feed.operator fixingTime medianValues) (addRelTime fixingTime (negate (seconds 1))) feed.keys
   (_, result) <- verifyAsClient feed c
   result === Api.Rejected ["published after expiry"]
 
 testRejectsMalformedPayload : Script ()
 testRejectsMalformedPayload = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   let reason = "payload must be a map of expiresAt (time) and signatures (list of text)"
   (ownVerifier, notAMap) <- verifyAsClient feed c with payload = AVText "0x"
@@ -290,7 +291,7 @@ testRejectsMalformedPayload = do
 
 testRejectsWrongRound : Script ()
 testRejectsWrongRound = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   (ownVerifier, _) <- verifyAsClient feed c
   let round = capsuleRound feed c
@@ -308,7 +309,7 @@ testRejectsWrongRound = do
 
 testRejectsUnattestedRound : Script ()
 testRejectsUnattestedRound = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   (ownVerifier, _) <- verifyAsClient feed c
   let round = capsuleRound feed c
@@ -332,7 +333,7 @@ testRejectsUnattestedRound = do
 -- reasons.
 testRejectsMalformedAttestation : Script ()
 testRejectsMalformedAttestation = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   let round = capsuleRound feed c
       check keys signature = verifyRoundWith feed keys c round with attestation = Some signature
@@ -352,7 +353,7 @@ testRejectsMalformedAttestation = do
 -- fails an attested one, whose attestation nobody could check.
 testRejectsAttestationWithoutKeys : Script ()
 testRejectsAttestationWithoutKeys = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   unattested <- verifyRoundWith feed [] c (capsuleRound feed c)
   unattested === Api.Passed
@@ -364,7 +365,7 @@ testRejectsAttestationWithoutKeys = do
 -- inside its millisecond would carry the same signatures as a later round.
 testRejectsFractionalFixingTime : Script ()
 testRejectsFractionalFixingTime = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   forA_ [1, 999] $ \micros -> do
     let later = c with
@@ -375,7 +376,7 @@ testRejectsFractionalFixingTime = do
 
 testRejectsRoundOfAnotherDefinition : Script ()
 testRejectsRoundOfAnotherDefinition = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   (ownVerifier, _) <- verifyAsClient feed c
   -- The other definition has a canonical verifier, and an attestation key,
@@ -387,7 +388,8 @@ testRejectsRoundOfAnotherDefinition = do
     attestationKeys = [otherAttester.publicKey]
     maxBehind = hours 1, maxAhead = minutes 5
   proposal <- submit feed.operator $ createCmd DefinitionProposal with
-    dataId = "SOL", operator = feed.operator, auditors = [], readers = [], headObservers = []
+    dataId = "SOL", operator = feed.operator, auditors = []
+    readers = [feed.reader], headObservers = []
     verifier = toInterfaceContractId otherVerifier, publishers = None, accepted = []
   (otherDefinition, _) <- submit feed.operator $ exerciseCmd proposal DefinitionProposal_Finalize
   round <- attest feed (capsuleRound feed c) with definition = toInterfaceContractId otherDefinition
@@ -397,7 +399,7 @@ testRejectsRoundOfAnotherDefinition = do
 
 testFreshness : Script ()
 testFreshness = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   (ownVerifier, _) <- verifyAsClient feed c
   let freshnessAt asOf = submit feed.client $ exerciseCmd ownVerifier Api.Verifier_VerifyFreshness with
@@ -417,7 +419,7 @@ testFreshness = do
 -- alone decides.
 testFreshnessAcceptsWindowEdges : Script ()
 testFreshnessAcceptsWindowEdges = do
-  feed <- setup
+  feed <- setUp
   c <- contentUntil feed $ addRelTime fixingTime $ hours 2
   (ownVerifier, _) <- verifyAsClient feed c
   forA_ [addRelTime fixingTime (hours 1), addRelTime fixingTime (negate (minutes 5))] $ \asOf -> do
@@ -429,7 +431,7 @@ testFreshnessAcceptsWindowEdges = do
 
 testFreshnessRejectsBeyondWindowEdges : Script ()
 testFreshnessRejectsBeyondWindowEdges = do
-  feed <- setup
+  feed <- setUp
   c <- contentUntil feed $ addRelTime fixingTime $ hours 2
   (ownVerifier, _) <- verifyAsClient feed c
   forA_
@@ -446,12 +448,20 @@ testFreshnessRejectsBeyondWindowEdges = do
 
 testPublishAndDistributeRound : Script ()
 testPublishAndDistributeRound = do
-  feed <- setup
+  feed <- setUp
   c <- content feed
   setTime (addRelTime fixingTime (seconds 10))
   attested <- attest feed (capsuleRound feed c)
-  result <- submit feed.licensee $ exerciseCmd feed.head Api.RoundHead_CreateRound with
-    actor = feed.licensee, content = c, attestation = attested.attestation
+  -- The licensee observes the head and is no reader, so it publishes with
+  -- the live round pointer disclosed.
+  let livePointer = do
+        [(pointer, _)] <- query @RoundPointer feed.reader
+        Some pointerDisc <- queryDisclosure feed.reader pointer
+        pure pointerDisc
+  pointer1 <- livePointer
+  result <- submit (actAs feed.licensee <> disclose pointer1) $
+    exerciseCmd feed.head Api.RoundHead_CreateRound with
+      actor = feed.licensee, content = c, attestation = attested.attestation
   Some roundView <- queryInterfaceContractId feed.reader result.round
   roundView.roundNumber === 1
   roundView.timestamp === fixingTime
@@ -459,9 +469,14 @@ testPublishAndDistributeRound = do
 
   -- Values nobody signed cannot become a round.
   later <- signedContent feed (dataPoint feed.operator (addRelTime fixingTime (seconds 5)) medianValues) expiresAt feed.keys
-  submitMustFail feed.licensee $ exerciseCmd result.head Api.RoundHead_CreateRound with
-    actor = feed.licensee, attestation = None
-    content = later with dataPoint = dataPoint feed.operator (addRelTime fixingTime (seconds 5)) (TM.insert "BTC" (AVDecimal 1.0) medianValues)
+  pointer2 <- livePointer
+  submitMustFail (actAs feed.licensee <> disclose pointer2) $
+    exerciseCmd result.head Api.RoundHead_CreateRound with
+      actor = feed.licensee, attestation = None
+      content = later with
+        dataPoint =
+          dataPoint feed.operator (addRelTime fixingTime (seconds 5)) $
+            TM.insert "BTC" (AVDecimal 1.0) medianValues
 
   -- The licensee distributes the root capsule; the client verifies it on
   -- its own verifier against the round it reads.

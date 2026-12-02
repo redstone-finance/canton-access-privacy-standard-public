@@ -1,0 +1,22 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | A round pointer template of another package, signed by whoever creates
+-- it: its view says whatever its creator writes. A tool that takes a
+-- pointer's view for the pointer of the chain is fooled by one.
+module Caps.Test.Fixtures.ForeignRoundPointer where
+
+import qualified Caps.Api.CoreV1 as Api
+
+template ForeignRoundPointer
+  with
+    owner : Party
+      -- ^ The signatory, whatever the view claims.
+    observers : [Party]
+    shown : Api.RoundPointerView
+  where
+    signatory owner
+    observer observers
+
+    interface instance Api.RoundPointer for ForeignRoundPointer where
+      view = shown

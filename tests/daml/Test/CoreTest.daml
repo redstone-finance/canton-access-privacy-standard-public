@@ -8,8 +8,8 @@ module Test.CoreTest where
 
 import DA.Action (foldlA)
 import DA.Assert ((===))
-import DA.Foldable (foldMap)
-import DA.List (sort, unzip3, (!!))
+import DA.Foldable (foldMap, forA_)
+import DA.List (sort, (!!))
 import qualified DA.TextMap as TM
 import DA.Time (addRelTime, days, hours, minutes, seconds)
 import Daml.Script
@@ -20,8 +20,10 @@ import Caps.Core.DataDefinition
 import Caps.Core.License (License(..), License_Revoke(..))
 import Caps.Core.Round (Round(..))
 import Caps.Core.RoundHead (RoundHead(..), RoundHead_Pause(..), RoundHead_Resume(..))
+import Caps.Core.RoundPointer (RoundPointer(..))
 import Caps.Test.Fixtures.ForeignLicense
 import Caps.Test.Fixtures.ForeignRound
+import Caps.Test.Fixtures.ForeignRoundPointer
 import Caps.Test.Fixtures.Settlement
 import Caps.Test.Fixtures.TestVerifier
 import DataStandard.DataPointV1
@@ -55,11 +57,12 @@ attestationKey = "producer-key"
 -- | Bootstrap a feed: verifier, proposal accepted by both auditors,
 -- finalization, root license naming `licensee` and `publisher`. A choice can
 -- only be exercised on contracts its submitter can see, so a publisher must
--- see the head, the verifier and the root license: the publisher here is a
--- reader, a licensee and an observer of the head, the stranger uses
--- disclosure. The reader observes the rounds alone.
-setup : Script Feed
-setup = do
+-- see the head, its round pointer, the verifier and the root license: the
+-- publisher here is a reader, a licensee and an observer of the head, the
+-- stranger uses disclosure. The reader observes the definition, the
+-- verifier, the rounds and the round pointer.
+setUp : Script Feed
+setUp = do
   operator <- allocateParty "Operator"
   auditor1 <- allocateParty "Auditor1"
   auditor2 <- allocateParty "Auditor2"
@@ -100,7 +103,8 @@ setup = do
   passTime (minutes 1)
   pure Feed with ..
 
--- | The parties that sign the feed's definition, head and rounds.
+-- | The parties that sign the feed's definition, head, round pointer and
+-- rounds.
 chainSignatories : Feed -> [Party]
 chainSignatories feed = [feed.operator, feed.auditor1, feed.auditor2]
 
@@ -169,6 +173,15 @@ bootstrapDefinition feed dataId publishers = do
   (definitionCid, headCid) <- submit feed.operator $ exerciseCmd proposal DefinitionProposal_Finalize
   pure (toInterfaceContractId definitionCid, toInterfaceContractId headCid)
 
+-- | The round `head` points at through its round pointer, as the operator
+-- reads both.
+latestRoundOf
+  : Feed -> ContractId Api.RoundHead -> Script (ContractId Api.Round)
+latestRoundOf Feed{operator} head = do
+  Some headView <- queryInterfaceContractId @Api.RoundHead operator head
+  Some pointerView <- queryInterfaceContractId operator headView.roundPointer
+  pure pointerView.round
+
 -- | Submit and expect the transaction to fail on the assertion carrying
 -- `message`, so that a rejection test cannot pass for another reason, such
 -- as a contract the submitter does not see.
@@ -184,7 +197,7 @@ submitMustFailWith opts message commands = do
 
 testBootstrapCreatesGenesis : Script ()
 testBootstrapCreatesGenesis = do
-  feed <- setup
+  feed <- setUp
   [(_, genesis)] <- query @Round feed.reader
   genesis.roundNumber === 0
   genesis.definition === feed.definition
@@ -197,26 +210,27 @@ testBootstrapCreatesGenesis = do
 
 testGenesisCarriesNoDataHash : Script ()
 testGenesisCarriesNoDataHash = do
-  feed <- setup
+  feed <- setUp
   [(_, genesis)] <- query @Round feed.reader
   genesis.dataHash === ""
 
 testDefinitionNamesItsVerifier : Script ()
 testDefinitionNamesItsVerifier = do
-  feed <- setup
+  feed <- setUp
   Some definitionView <- queryInterfaceContractId feed.reader feed.definition
   definitionView === Api.DataDefinitionView with dataId = "BTC/USD", verifier = feed.verifier
 
 testPublishRound : Script ()
 testPublishRound = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   result <- publish feed feed.publisher feed.head now 50000.0
 
   -- The old head is consumed, the new one points at round 1.
   None <- queryInterfaceContractId feed.licensee feed.head
   Some headView <- queryInterfaceContractId feed.licensee result.head
-  headView.round === result.round
+  latestRound <- latestRoundOf feed result.head
+  latestRound === result.round
   headView.roundNumber === 1
   Some roundView <- queryInterfaceContractId feed.reader result.round
   roundView.roundNumber === 1
@@ -243,31 +257,91 @@ testPublishRound = do
   roundView2.roundNumber === 2
   pure ()
 
+-- | A reader does not observe the head, so the round pointer tells it which
+-- round is the latest: one live pointer per definition, at the genesis round
+-- after bootstrap and at the new round after every publication.
+testReadersFollowTheRoundPointer : Script ()
+testReadersFollowTheRoundPointer = do
+  feed <- setUp
+  [(genesis, _)] <- query @Round feed.reader
+  [(_, Some atBootstrap)] <- queryInterface @Api.RoundPointer feed.reader
+  atBootstrap === Api.RoundPointerView with
+    definition = feed.definition, round = toInterfaceContractId genesis
+    roundNumber = 0, isPaused = False
+
+  now <- getTime
+  result <- publish feed feed.publisher feed.head now 50000.0
+  [(_, Some afterPublication)] <- queryInterface @Api.RoundPointer feed.reader
+  afterPublication === atBootstrap with round = result.round, roundNumber = 1
+
 testPublicationIsOpen : Script ()
 testPublicationIsOpen = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   -- A party with no relation to the feed cannot see the head, so it cannot
   -- exercise on it...
   submitMustFail feed.stranger $ exerciseCmd feed.head Api.RoundHead_CreateRound with
     actor = feed.stranger, content = contentAt feed now 50000.0, attestation = None
-  -- ...but with the head, the verifier and the root license disclosed to
-  -- it, and no round, it can publish authentic data: the authority to sign
-  -- the round comes from the head, not from the caller.
-  Some headDisc <- queryDisclosure feed.operator (fromInterfaceContractId @RoundHead feed.head)
-  Some verifierDisc <- queryDisclosure feed.reader (fromInterfaceContractId @TestVerifier feed.verifier)
-  Some licenseDisc <- queryDisclosure feed.operator (fromInterfaceContractId @License feed.rootLicense)
+  -- ...but with the head, its round pointer, the verifier and the root
+  -- license disclosed to it, and no round, it can publish authentic data: the
+  -- authority to sign the round comes from the head, not from the caller.
+  Some headDisc <- queryDisclosure feed.operator $
+    fromInterfaceContractId @RoundHead feed.head
+  Some headView <- queryInterfaceContractId feed.operator feed.head
+  Some pointerDisc <- queryDisclosure feed.reader $
+    fromInterfaceContractId @RoundPointer headView.roundPointer
+  Some verifierDisc <- queryDisclosure feed.reader $
+    fromInterfaceContractId @TestVerifier feed.verifier
+  Some licenseDisc <- queryDisclosure feed.operator $
+    fromInterfaceContractId @License feed.rootLicense
   attestation <- attestationFor feed feed.head now 50000.0
   result <- submit (actAs feed.stranger <> disclose headDisc
-                    <> disclose verifierDisc <> disclose licenseDisc) $
+                    <> disclose pointerDisc <> disclose verifierDisc
+                    <> disclose licenseDisc) $
     exerciseCmd feed.head Api.RoundHead_CreateRound with
       actor = feed.stranger, content = contentAt feed now 50000.0, attestation
   Some roundView <- queryInterfaceContractId feed.reader result.round
   roundView.roundNumber === 1
 
+-- The licensee observes the head and holds the root license, and is no
+-- reader, so it does not see the round pointer: it publishes only with the
+-- pointer disclosed, and every publication replaces the pointer, so the next
+-- round needs the new one.
+testPublisherOutsideTheReadersTakesTheRoundPointerByDisclosure : Script ()
+testPublisherOutsideTheReadersTakesTheRoundPointerByDisclosure = do
+  feed <- setUp
+  now <- getTime
+  Some verifierDisc <- queryDisclosure feed.reader $
+    fromInterfaceContractId @TestVerifier feed.verifier
+  let shown = actAs feed.licensee <> disclose verifierDisc
+      create head at attestation =
+        exerciseCmd head Api.RoundHead_CreateRound with
+          actor = feed.licensee, attestation
+          content = contentAt feed at 50000.0
+      livePointer = do
+        [(pointer, _)] <- query @RoundPointer feed.reader
+        Some pointerDisc <- queryDisclosure feed.reader pointer
+        pure pointerDisc
+  attestation1 <- attestationFor feed feed.head now 50000.0
+  submitMustFail shown $ create feed.head now attestation1
+  pointer1 <- livePointer
+  result1 <- submit (shown <> disclose pointer1) $
+    create feed.head now attestation1
+
+  passTime $ minutes 1
+  later <- getTime
+  attestation2 <- attestationFor feed result1.head later 50000.0
+  submitMustFail (shown <> disclose pointer1) $
+    create result1.head later attestation2
+  pointer2 <- livePointer
+  result2 <- submit (shown <> disclose pointer2) $
+    create result1.head later attestation2
+  Some roundView <- queryInterfaceContractId feed.reader result2.round
+  roundView.roundNumber === 2
+
 testRejectsNonMonotonicFixingTime : Script ()
 testRejectsNonMonotonicFixingTime = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   result <- publish feed feed.publisher feed.head now 50000.0
   -- Same fixing time as the previous round: refused.
@@ -277,7 +351,7 @@ testRejectsNonMonotonicFixingTime = do
 
 testRejectsFixingTimeOutsideWindow : Script ()
 testRejectsFixingTimeOutsideWindow = do
-  feed <- setup
+  feed <- setUp
   passTime (days 1)
   now <- getTime
   let stale = contentAt feed (addRelTime now (negate (hours 2))) 50000.0
@@ -291,7 +365,7 @@ testRejectsFixingTimeOutsideWindow = do
 
 testRejectsInauthenticPayload : Script ()
 testRejectsInauthenticPayload = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   submitMustFailWith (actAs feed.publisher) "the verifier rejected the content: [\"payload is not authentic\"]" $
     exerciseCmd feed.head Api.RoundHead_CreateRound with
@@ -304,7 +378,7 @@ testRejectsInauthenticPayload = do
 -- does not name, and the head refuses the round.
 testRejectsUnattestedRound : Script ()
 testRejectsUnattestedRound = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   submitMustFailWith (actAs feed.publisher) "the verifier rejected the round: [\"round carries no attestation\"]" $
     exerciseCmd feed.head Api.RoundHead_CreateRound with
@@ -321,7 +395,7 @@ testRejectsUnattestedRound = do
 -- publication resumes, with the same attestation.
 testRetryKeepsTheCandidate : Script ()
 testRetryKeepsTheCandidate = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   attestation <- attestationFor feed feed.head now 50000.0
   pausedCid <- submit feed.auditor1 $ exerciseCmd (fromInterfaceContractId @RoundHead feed.head)
@@ -343,7 +417,7 @@ testRetryKeepsTheCandidate = do
 -- round finds its attestation valid and its fixing stale.
 testStaleCandidateFailsFreshness : Script ()
 testStaleCandidateFailsFreshness = do
-  feed <- setup
+  feed <- setUp
   first <- getTime
   staleAttestation <- attestationFor feed feed.head first 50000.0
   -- Publication fails for longer than the window; the key holder signs a
@@ -372,7 +446,7 @@ testStaleCandidateFailsFreshness = do
 
 testRejectsForeignLicense : Script ()
 testRejectsForeignLicense = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   -- A license owned by someone other than the operator cannot back a root
   -- capsule, even for the right definition. The publisher is a licensee of
@@ -392,7 +466,7 @@ testRejectsForeignLicense = do
 -- publisher would choose who receives the operator's root capsule.
 testRejectsALicenseTheOperatorDidNotSign : Script ()
 testRejectsALicenseTheOperatorDidNotSign = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   forged <- submit feed.publisher $ createCmd ForeignLicense with
     owner = feed.publisher
@@ -408,7 +482,7 @@ testRejectsALicenseTheOperatorDidNotSign = do
 
 testRejectsLicenseOfAnotherDefinition : Script ()
 testRejectsLicenseOfAnotherDefinition = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   (otherDefinition, _) <- bootstrapDefinition feed "ETH/USD" None
   license <- createRootLicense feed.operator [feed.licensee, feed.publisher] otherDefinition
@@ -420,7 +494,7 @@ testRejectsLicenseOfAnotherDefinition = do
 
 testRejectsDataPointOfAnotherDistributor : Script ()
 testRejectsDataPointOfAnotherDistributor = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   let dataPoint = (dataPointAt feed now 50000.0) with distributor = feed.publisher
   submitMustFailWith (actAs feed.publisher) "root capsule must be distributed by the operator" $
@@ -431,7 +505,7 @@ testRejectsDataPointOfAnotherDistributor = do
 
 testRejectsPublisherNotAdmitted : Script ()
 testRejectsPublisherNotAdmitted = do
-  feed <- setup
+  feed <- setUp
   (definition, head) <- bootstrapDefinition feed "ETH/USD" (Some [])
   license <- createRootLicense feed.operator [feed.licensee, feed.publisher] definition
   passTime (minutes 1)
@@ -447,7 +521,7 @@ testRejectsPublisherNotAdmitted = do
 -- capsule's audience: here the reader, who holds no license.
 testRejectsHeadObserverOutsideTheAudience : Script ()
 testRejectsHeadObserverOutsideTheAudience = do
-  feed <- setup
+  feed <- setUp
   verifier <- verifierFor feed "ETH/USD"
   proposal <- submit feed.operator $ createCmd DefinitionProposal with
     dataId = "ETH/USD", operator = feed.operator, auditors = [], readers = [feed.reader]
@@ -465,7 +539,7 @@ testRejectsHeadObserverOutsideTheAudience = do
 
 testRaceOnHead : Script ()
 testRaceOnHead = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   _ <- publish feed feed.publisher feed.head now 50000.0
   -- A second publication against the consumed head fails entirely.
@@ -474,18 +548,25 @@ testRaceOnHead = do
 
 testPauseAndResume : Script ()
 testPauseAndResume = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
+  [(_, Some atStart)] <- queryInterface @Api.RoundPointer feed.reader
   pausedCid <- submit feed.auditor1 $ exerciseCmd (fromInterfaceContractId @RoundHead feed.head)
     RoundHead_Pause with auditor = feed.auditor1
   let paused = toInterfaceContractId @Api.RoundHead pausedCid
   submitMustFailWith (actAs feed.publisher) "publication is paused" $
     exerciseCmd paused Api.RoundHead_CreateRound with
       actor = feed.publisher, content = contentAt feed now 50000.0, attestation = None
+  -- A reader does not see the head; the round pointer tells it of the pause,
+  -- at the round and the number it had.
+  [(_, Some whilePaused)] <- queryInterface @Api.RoundPointer feed.reader
+  whilePaused === atStart with isPaused = True
   -- A licensee sees the head but is no auditor, so it cannot resume.
   submitMustFailWith (actAs feed.licensee) "not an auditor" $
     exerciseCmd pausedCid RoundHead_Resume with auditor = feed.licensee
   resumedCid <- submit feed.auditor2 $ exerciseCmd pausedCid RoundHead_Resume with auditor = feed.auditor2
+  [(_, Some afterResume)] <- queryInterface @Api.RoundPointer feed.reader
+  afterResume === atStart
   _ <- publish feed feed.publisher (toInterfaceContractId resumedCid) now 50000.0
   pure ()
 
@@ -493,7 +574,7 @@ testPauseAndResume = do
 -- with the acceptors' authority from the contract. Nobody else touches it.
 testProposalCanBeCancelled : Script ()
 testProposalCanBeCancelled = do
-  feed <- setup
+  feed <- setUp
   verifier <- verifierFor feed "ETH/USD"
   let newProposal = submit feed.operator $ createCmd DefinitionProposal with
         dataId = "ETH/USD", operator = feed.operator, auditors = [feed.auditor1, feed.auditor2]
@@ -510,21 +591,39 @@ testProposalCanBeCancelled = do
 
 testOperatorCannotArchiveAlone : Script ()
 testOperatorCannotArchiveAlone = do
-  feed <- setup
-  submitMustFail feed.operator $ archiveCmd (fromInterfaceContractId @RoundHead feed.head)
-  submitMustFail feed.operator $ archiveCmd (fromInterfaceContractId @DataDefinition feed.definition)
+  feed <- setUp
+  submitMustFail feed.operator $
+    archiveCmd $ fromInterfaceContractId @RoundHead feed.head
+  submitMustFail feed.operator $
+    archiveCmd $ fromInterfaceContractId @DataDefinition feed.definition
   [(genesis, _)] <- query @Round feed.reader
   submitMustFail feed.operator $ archiveCmd genesis
+  [(pointer, _)] <- query @RoundPointer feed.reader
+  submitMustFail feed.operator $ archiveCmd pointer
 
 -- | A round is co-signed by the auditors, so the operator cannot create one
 -- outside the chain, whatever number or commitment it claims.
 testOperatorCannotMintARoundAlone : Script ()
 testOperatorCannotMintARoundAlone = do
-  feed <- setup
+  feed <- setUp
   [(_, genesis)] <- query @Round feed.reader
   now <- getTime
   submitMustFail feed.operator $ createCmd genesis with
     roundNumber = 1, timestamp = now, dataHash = "forged"
+
+-- | The round pointer is co-signed by the auditors too, and replacing it
+-- takes every signatory, to archive it and to create its successor, so
+-- neither the operator, nor one auditor outside the head's own pause, nor a
+-- reader that sees it can point the readers at a round of its choosing or
+-- tell them publication stopped.
+testNoSinglePartyMovesTheRoundPointer : Script ()
+testNoSinglePartyMovesTheRoundPointer = do
+  feed <- setUp
+  [(pointerCid, pointer)] <- query @RoundPointer feed.reader
+  forA_ [feed.operator, feed.auditor1, feed.reader] $ \party -> do
+    submitMustFail party $ archiveCmd pointerCid
+    submitMustFail party $ createCmd pointer with roundNumber = 1
+    submitMustFail party $ createCmd pointer with isPaused = True
 
 -- | Two rounds after the genesis round, a minute apart; returns them.
 publishTwo feed = do
@@ -537,7 +636,7 @@ publishTwo feed = do
 
 testOperatorRetiresAnOlderRound : Script ()
 testOperatorRetiresAnOlderRound = do
-  feed <- setup
+  feed <- setUp
   (round1, _) <- publishTwo feed
   -- The operator retires round 1 with the auditors' authority the round
   -- carries.
@@ -547,7 +646,7 @@ testOperatorRetiresAnOlderRound = do
 
 testGenesisRoundIsLeftToTheArchiver : Script ()
 testGenesisRoundIsLeftToTheArchiver = do
-  feed <- setup
+  feed <- setUp
   _ <- publishTwo feed
   -- The round checks only its actor; keeping the genesis round is an
   -- archiver's rule, since nothing on the ledger needs it.
@@ -562,7 +661,7 @@ testGenesisRoundIsLeftToTheArchiver = do
 -- round. Keeping the latest round is an archiver's rule too.
 testPublicationSurvivesArchivingTheLatestRound : Script ()
 testPublicationSurvivesArchivingTheLatestRound = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   result1 <- publish feed feed.publisher feed.head now 50000.0
   submit feed.operator $ exerciseCmd result1.round Api.Round_Archive with actor = feed.operator
@@ -578,7 +677,7 @@ testPublicationSurvivesArchivingTheLatestRound = do
 
 testOnlyTheOperatorRetiresARound : Script ()
 testOnlyTheOperatorRetiresARound = do
-  feed <- setup
+  feed <- setUp
   (round1, _) <- publishTwo feed
   submitMustFailWith (actAs feed.auditor1) "only the operator retires a round" $
     exerciseCmd round1 Api.Round_Archive with actor = feed.auditor1
@@ -589,7 +688,7 @@ testOnlyTheOperatorRetiresARound = do
 -- capsule view and the licensee's license.
 distributionFixture : Script (Feed, Api.CapsuleView, ContractId Api.License, Api.CreateRoundResult)
 distributionFixture = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   result <- publish feed feed.publisher feed.head now 50000.0
   Some rootView <- queryInterfaceContractId feed.licensee result.capsule
@@ -636,7 +735,7 @@ testSettlementOnSuppliedView = do
 -- A reader takes a round's view inside a transaction as its observer.
 testRoundIsFetchedByAReader : Script ()
 testRoundIsFetchedByAReader = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   result <- publish feed feed.publisher feed.head now 50000.0
   fetched <- submit feed.reader $ exerciseCmd result.round Api.Round_Fetch with
@@ -648,7 +747,7 @@ testRoundIsFetchedByAReader = do
 -- the round is disclosed to it, and not before.
 testRoundIsFetchedByDisclosure : Script ()
 testRoundIsFetchedByDisclosure = do
-  feed <- setup
+  feed <- setUp
   now <- getTime
   result <- publish feed feed.publisher feed.head now 50000.0
   let fetchAs signatories = exerciseCmd result.round Api.Round_Fetch with
@@ -664,6 +763,30 @@ testRoundIsFetchedByDisclosure = do
     "round is not signed by the named signatories" $ fetchAs [feed.operator, feed.auditor1]
   submitMustFailWith (actAs feed.client1 <> disclose roundDisc)
     "round is not signed by the named signatories" $ fetchAs [feed.operator]
+
+-- A reader takes the round pointer's view inside a transaction as its
+-- observer, naming who signs the chain: one auditor short, the operator
+-- alone, or one party more is refused. A party that does not see the
+-- pointer cannot exercise it.
+testRoundPointerIsFetchedByAReader : Script ()
+testRoundPointerIsFetchedByAReader = do
+  feed <- setUp
+  [(pointer, _)] <- query @RoundPointer feed.reader
+  let pointerId = toInterfaceContractId @Api.RoundPointer pointer
+      fetchAs signatories = exerciseCmd pointerId Api.RoundPointer_Fetch with
+        actor = feed.reader, signatories
+      refused = "round pointer is not signed by the named signatories"
+  fetched <- submit feed.reader $ fetchAs $ chainSignatories feed
+  Some pointerView <- queryInterfaceContractId feed.reader pointerId
+  fetched === pointerView
+  submitMustFailWith (actAs feed.reader) refused $
+    fetchAs [feed.operator, feed.auditor1]
+  submitMustFailWith (actAs feed.reader) refused $ fetchAs [feed.operator]
+  submitMustFailWith (actAs feed.reader) refused $
+    fetchAs $ feed.reader :: chainSignatories feed
+  submitMustFail feed.client1 $
+    exerciseCmd pointerId Api.RoundPointer_Fetch with
+      actor = feed.client1, signatories = chainSignatories feed
 
 -- Alice, who is no reader, settles on the round the ledger holds: a view of
 -- her own making has no way in, and an authentic capsule that is not the
@@ -709,8 +832,8 @@ data Fixings = Fixings with
 
 fixings : (Time -> FixingRule) -> Script Fixings
 fixings rule = do
-  feed <- setup
-  Some genesisHead <- queryInterfaceContractId feed.operator feed.head
+  feed <- setUp
+  genesis <- latestRoundOf feed feed.head
   sublicense <- submit feed.licensee $ exerciseCmd feed.rootLicense Api.License_CreateSublicense with
     actor = feed.licensee, licenseType = AVText "redistribution", licensees = [feed.client1]
   let fix (head, done) price = do
@@ -732,7 +855,7 @@ fixings rule = do
     a = feed.client1, b = feed.client2, definition = feed.definition
     verifier = toInterfaceContractId verifierCid
     roundSignatories = chainSignatories feed, fixing = rule first
-  pure Fixings with feed, settlement, genesis = genesisHead.round, rounds, capsules, times
+  pure Fixings with feed, settlement, genesis, rounds, capsules, times
 
 -- | The view of `round` as the readers party reads it.
 roundViewOf : Feed -> Api.CreateRoundResult -> Script Api.RoundView
@@ -815,6 +938,107 @@ testSettlementHoldsTheAgreedFixingTime = do
   Some record <- queryContractId f.feed.client2 settled
   record.roundNumber === 2
 
+-- | The fixings with `rule` agreed, and the feed's round pointer as it
+-- stands after them with the round it names, both disclosed to Alice, who is
+-- no reader.
+latestRoundFixings
+  : FixingRule
+  -> Script (Fixings, SubmitOptions,
+             Api.CapsuleView -> Commands (ContractId Settled))
+latestRoundFixings rule = do
+  f <- fixings $ const rule
+  [(pointer, held)] <- query @RoundPointer f.feed.reader
+  Some pointerDisc <- queryDisclosure f.feed.reader pointer
+  Some roundDisc <- queryDisclosure f.feed.reader $
+    fromInterfaceContractId @Round held.round
+  let on capsule = exerciseCmd f.settlement Settlement_SettleOnLatestRound with
+        capsule, roundPointer = toInterfaceContractId pointer
+      shown = actAs f.feed.client1 <> disclose pointerDisc <> disclose roundDisc
+  pure (f, shown, on)
+
+-- With the latest round agreed, only a capsule of the round the feed's round
+-- pointer names settles, and the ledger says which: Alice has the settlement
+-- fetch the pointer and the round it names, so an authentic capsule of the
+-- latest number that is not the round's fails against the round itself. A
+-- view Alice supplies does not show which round is the latest.
+testSettlementHoldsTheLatestRound : Script ()
+testSettlementHoldsTheLatestRound = do
+  (f, shown, on) <- latestRoundFixings LatestRound
+  let [_, capsule2, capsule3] = f.capsules
+      [_, _, round3] = f.rounds
+  view3 <- roundViewOf f.feed round3
+  submitMustFailWith (actAs f.feed.client1) "the rule needs the round pointer" $
+    exerciseCmd f.settlement Settlement_Settle with
+      capsule = capsule3, round = view3
+  submitMustFailWith shown "not the latest round" $ on capsule2
+  submitMustFailWith shown "not canonical: [\"commitment mismatch\"]" $
+    on capsule3 with content = contentAt f.feed view3.timestamp 51000.0
+  settled <- submit shown $ on capsule3
+  Some record <- queryContractId f.feed.client2 settled
+  record.roundNumber === 3
+
+-- Once a later round is published the pointer Alice holds is no longer the
+-- live one, so the round it named settles nothing.
+testSettlementRefusesASupersededRoundPointer : Script ()
+testSettlementRefusesASupersededRoundPointer = do
+  (f, shown, on) <- latestRoundFixings LatestRound
+  let [_, _, capsule3] = f.capsules
+      [_, _, round3] = f.rounds
+  passTime $ minutes 1
+  later <- getTime
+  _ <- publish f.feed f.feed.publisher round3.head later 50300.0
+  submitMustFail shown $ on capsule3
+
+-- The latest round is held to the agreed fixing like any other: with round
+-- 2 agreed it settles nothing once round 3 is the latest, and with round 3
+-- agreed it settles.
+testSettlementOnTheLatestRoundHoldsTheAgreedRound : Script ()
+testSettlementOnTheLatestRoundHoldsTheAgreedRound = do
+  (other, shownOther, onOther) <- latestRoundFixings $ RoundNumber 2
+  let [_, _, otherCapsule3] = other.capsules
+  submitMustFailWith shownOther "not the agreed round" $ onOther otherCapsule3
+
+  (f, shown, on) <- latestRoundFixings $ RoundNumber 3
+  let [_, _, capsule3] = f.capsules
+  settled <- submit shown $ on capsule3
+  Some record <- queryContractId f.feed.client2 settled
+  record.roundNumber === 3
+
+-- A pointer of another template says anything in its view, and so does one
+-- of the reference template that Alice signs as its operator. The settlement
+-- names the chain's signatories, so fetching either is refused; the pointer
+-- of another definition, signed as this one's is, is refused as well.
+testSettlementRefusesAForeignRoundPointer : Script ()
+testSettlementRefusesAForeignRoundPointer = do
+  (f, shown, _) <- latestRoundFixings LatestRound
+  let alice = f.feed.client1
+      [_, capsule2, capsule3] = f.capsules
+      [_, round2, round3] = f.rounds
+      on capsule roundPointer =
+        exerciseCmd f.settlement Settlement_SettleOnLatestRound with
+          capsule, roundPointer
+      refused = "round pointer is not signed by the named signatories"
+  forged <- submit alice $ createCmd ForeignRoundPointer with
+    owner = alice, observers = []
+    shown = Api.RoundPointerView with
+      definition = f.feed.definition, round = round2.round, roundNumber = 2
+      isPaused = False
+  submitMustFailWith shown refused $ on capsule2 $ toInterfaceContractId forged
+  own <- submit alice $ createCmd RoundPointer with
+    definition = f.feed.definition, round = round2.round, roundNumber = 2
+    isPaused = False, operator = alice, auditors = [], readers = []
+  submitMustFailWith shown refused $ on capsule2 $ toInterfaceContractId own
+  (otherDefinition, _) <- bootstrapDefinition f.feed "ETH/USD" None
+  other <- submit (actAs $ chainSignatories f.feed) $
+    createCmd RoundPointer with
+      definition = otherDefinition, round = round3.round, roundNumber = 3
+      isPaused = False, readers = [f.feed.reader]
+      operator = f.feed.operator, auditors = [f.feed.auditor1, f.feed.auditor2]
+  Some otherDisc <- queryDisclosure f.feed.reader other
+  submitMustFailWith (shown <> disclose otherDisc)
+    "round pointer of another definition" $
+    on capsule3 $ toInterfaceContractId other
+
 -- The first round at or after a time between rounds 1 and 2 is round 2, and
 -- the ledger says so: Alice has the settlement fetch the round and the one
 -- before it, both disclosed to her.
@@ -840,7 +1064,7 @@ testSettlementOnTheFirstRoundAfterByTheLedger = do
   view3 <- roundViewOf f.feed $ f.rounds !! 2
   let first :: _ = f.times
   forged <- submit alice $ createCmd ForeignRound with
-    owner = alice
+    owner = alice, observers = []
     shown = view3 with roundNumber = 2, timestamp = first, attestation = None
   submitMustFailWith shown "round is not signed by the named signatories" $
     on capsule3 round3 $ toInterfaceContractId forged
@@ -863,10 +1087,11 @@ testSettlementOnTheFirstRoundAfterByTheLedger = do
   accepted2 <- submit f.feed.auditor2 $ exerciseCmd accepted1 DefinitionProposal_Accept with
     auditor = f.feed.auditor2
   (_, otherHead) <- submit f.feed.operator $ exerciseCmd accepted2 DefinitionProposal_Finalize
-  Some otherHeadView <- queryInterfaceContractId f.feed.operator $ toInterfaceContractId @Api.RoundHead otherHead
-  Some otherGenesis <- queryDisclosure f.feed.reader $ fromInterfaceContractId @Round otherHeadView.round
+  otherGenesisRound <- latestRoundOf f.feed $ toInterfaceContractId otherHead
+  Some otherGenesis <- queryDisclosure f.feed.reader $
+    fromInterfaceContractId @Round otherGenesisRound
   submitMustFailWith (shown <> disclose otherGenesis) "the round before is of another definition" $
-    on capsule1 round1 otherHeadView.round
+    on capsule1 round1 otherGenesisRound
   settled <- submit shown $ on capsule2 round2 round1
   Some record <- queryContractId f.feed.client2 settled
   record.roundNumber === 2
@@ -913,7 +1138,8 @@ testRoundFetchRefusesAForeignRound = do
   let other = capsuleView with content = contentAt feed roundView.timestamp 51000.0
       candidate = roundView with dataHash = testCommitment other.content.dataPoint, attestation = None
       attested = candidate with attestation = Some $ testAttestation attestationKey candidate
-  forged <- submit feed.client1 $ createCmd ForeignRound with owner = feed.client1, shown = attested
+  forged <- submit feed.client1 $ createCmd ForeignRound with
+    owner = feed.client1, observers = [], shown = attested
   submitMustFailWith (actAs feed.client1) "round is not signed by the named signatories" $
     exerciseCmd settlement Settlement_SettleOnRound with
       capsule = other, round = toInterfaceContractId forged
@@ -1033,7 +1259,7 @@ testDistributionIsInvisibleToOperatorAndAuditors = do
 
 testSublicenseRequiresEntitlement : Script ()
 testSublicenseRequiresEntitlement = do
-  feed <- setup
+  feed <- setUp
   -- Shown the root license, a stranger still cannot sublicense from it.
   Some licenseDisc <- queryDisclosure feed.operator (fromInterfaceContractId @License feed.rootLicense)
   submitMustFailWith (actAs feed.stranger <> disclose licenseDisc) "actor is not a licensee of this license" $
@@ -1042,7 +1268,7 @@ testSublicenseRequiresEntitlement = do
 
 testSublicenseRequiresOwnerEntitlement : Script ()
 testSublicenseRequiresOwnerEntitlement = do
-  feed <- setup
+  feed <- setUp
   submitMustFailWith (actAs feed.operator) "actor is not a licensee of this license" $
     exerciseCmd feed.rootLicense Api.License_CreateSublicense with
       actor = feed.operator, licenseType = AVText "x", licensees = []

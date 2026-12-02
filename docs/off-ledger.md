@@ -14,11 +14,12 @@ disclosed contract are all conforming transports.
 | Handoff | From, to | What is handed over | What the recipient checks |
 |---|---|---|---|
 | Onboarding | operator to consumer | the `DataDefinition` contract id; the canonical verifier's template id and fields, read from the verifier contract the consumer observes or published out of band | the template id names a verifier package the consumer trusts; the fields are the ones the consumer will copy into its own instance |
-| Publication | operator to publisher | the head, the canonical verifier and the root license, by observation or by explicit disclosure | nothing: the ledger refuses a publication that cannot see all three |
+| Publication | operator to publisher | the head, the round pointer, the canonical verifier and the root license, by observation or by explicit disclosure | nothing: the ledger refuses a publication that cannot see all four |
 | Attestation | publisher to key holder, and back | the next round number, the head's plus one, and the commitment of the content; back, the signature | the publication itself: `RoundHead_CreateRound` runs `Verifier_VerifyRound` on the round it is about to create, attestation included |
 | Presentation | distributor or presenter to consumer | the capsule's view and the view of its round, attestation included, where the consumer does not read them from the ledger | the consumer's five checks: authenticity, canonicality, freshness, license and chain, with canonicality through the attestation |
 | License | distributor to consumer | the license contract the capsule names, by explicit disclosure; for a consumable or a credit license, which the distribution itself archives, also the `LicenseGrant` it names, which stays | its `owner` is the capsule's distributor and its `definition` the capsule's |
 | Round | ledger to reader | the round of the capsule's number and definition, through the Ledger API of a participant hosting the reader | the round's signatories are the definition's |
+| Round pointer | ledger to reader | the definition's round pointer, for a reader that follows the latest round or a pause, through the Ledger API of a participant hosting the reader | the pointer's signatories are the definition's and its `definition` is the one pinned |
 
 What the table hands over is a view, a contract id, a disclosed contract
 or a signature. Nothing a consumer needs is a secret, and nothing a

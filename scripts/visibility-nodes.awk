@@ -63,8 +63,11 @@ function add_roles(line,    party) {
   }
 }
 
+# `Archive` is every template's choice, so its label names the template.
 function find_action(    i) {
   for (i = 1; i < NF; i++) {
+    if (($i == "exercise" || $i == "exercises") && $(i + 1) == "Archive")
+      return "exercise Archive " template($(i + 4))
     if ($i == "exercise" || $i == "exercises") return "exercise " $(i + 1)
     if ($i == "create" || $i == "creates") return "create " template($(i + 1))
     if ($i == "fetch" || $i == "fetches") return "fetch " template($(i + 2))

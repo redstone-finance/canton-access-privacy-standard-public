@@ -11,6 +11,7 @@
 -- fetched from the ledger.
 module Caps.Test.Fixtures.Settlement where
 
+import DA.Action (when)
 import DA.Foldable (forA_)
 
 import qualified Caps.Api.CoreV1 as Api
@@ -28,6 +29,9 @@ data FixingRule
   | FirstRoundAtOrAfter Time
     -- ^ The first round fixed at this time or later, shown with the round
     -- before it.
+  | LatestRound
+    -- ^ The latest round at the moment of the settlement, shown with the
+    -- feed's round pointer.
   deriving (Eq, Show, Serializable)
 
 template Settlement
@@ -102,6 +106,28 @@ template Settlement
         agreed fixing roundView $ Some previousView
         settle this capsule roundView
 
+    -- | Settle on `capsule` at the latest round as the ledger holds it: the
+    -- feed's round pointer, which `a` need not be a stakeholder of, is taken
+    -- from the ledger, and only the live one can be; the round it names is
+    -- taken from the ledger too, so no view of `a`'s making has a way in. A
+    -- fixing other than `LatestRound` is held as in `Settlement_SettleOnRound`.
+    choice Settlement_SettleOnLatestRound : ContractId Settled
+      with
+        capsule : Api.CapsuleView
+        roundPointer : ContractId Api.RoundPointer
+      controller a
+      do
+        pointerView <- exercise roundPointer Api.RoundPointer_Fetch with
+          actor = a, signatories = roundSignatories
+        assertMsg "round pointer of another definition" $
+          pointerView.definition == definition
+        assertMsg "not the latest round" $
+          capsule.roundNumber == pointerView.roundNumber
+        roundView <- exercise pointerView.round Api.Round_Fetch with
+          actor = a, signatories = roundSignatories
+        when (fixing /= LatestRound) $ agreed fixing roundView None
+        settle this capsule roundView
+
 -- | Abort unless `round` is the fixing `rule` names, given the round before
 -- it where the rule needs one.
 agreed : FixingRule -> Api.RoundView -> Optional Api.RoundView -> Update ()
@@ -123,6 +149,7 @@ broken (FirstRoundAtOrAfter time) round (Some previous)
   | round.timestamp < time = Some "the round is fixed before the agreed time"
   | previous.timestamp >= time = Some "an earlier round is fixed at or after the agreed time"
   | otherwise = None
+broken LatestRound _ _ = Some "the rule needs the round pointer"
 
 -- | Abort unless `capsule` is of the pinned data set, authentic and
 -- canonical at `round`.

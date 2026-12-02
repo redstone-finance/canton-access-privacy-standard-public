@@ -48,23 +48,25 @@ the others.
 
 **Nothing on the consumption path touches a contract of the operator**,
 with one exception a consumer chooses: a transaction that exercises
-`Round_Fetch` is confirmed by the round's signatories, who learn who used
-which round. The operator also learns who publishes rounds and, in the
-reference implementation, who holds licenses.
+`Round_Fetch` or `RoundPointer_Fetch` is confirmed by the signatories of
+the round or of the round pointer, who learn who used which round. The
+operator also learns who publishes rounds and, in the reference
+implementation, who holds licenses.
 
 **Stakeholders see each other.** Every stakeholder of a contract sees its
 full signatory and observer lists: the readers on the definition, the
-canonical verifier and every round, the root license's licensees on every
-root capsule, the clients of one distributed capsule. A party hosted on a
-consumer's participant is named to the whole synchronizer by the topology.
-So a consumer list cannot be put on the ledger in confidence, by
-observation or by hosting; the reference deployment keeps it off with a
-readers party on read nodes ([lifecycle.md](lifecycle.md)). What that
-moves is trust, to the read nodes a consumer queries. A round a read node
-makes up fails the attestation, and where the feed does not attest only a
-second read node tells; a withheld or stale round a second one reveals;
-and a read node sees who reads, unless the rounds are served without
-authentication.
+canonical verifier, the round pointer and every round, the root license's
+licensees on every root capsule, the clients of one distributed capsule. A
+party hosted on a consumer's participant is named to the whole synchronizer
+by the topology. So a consumer list cannot be put on the ledger in
+confidence, by observation or by hosting; the reference deployment keeps it
+off with a readers party on read nodes ([lifecycle.md](lifecycle.md)). What
+that moves is trust, to the read nodes a consumer queries. A round a read
+node makes up fails the attestation, and where the feed does not attest only
+a second read node tells; a withheld or stale round a second one reveals,
+and so it does a round pointer the node makes up, withholds or serves stale,
+since a pointer carries no attestation; and a read node sees who reads,
+unless the rounds are served without authentication.
 
 **On-ledger metering cannot be made bypass-proof without revealing clients.**
 Every variant that would catch the direct creation of a capsule requires a
@@ -159,9 +161,9 @@ consumer assumes.
   them, so that equivocation takes them all, at the cost of every key
   holder signing every round; the shipped verifiers take one. As the last
   resort, where the other party settles alone and equivocation must be
-  excluded, the settlement exercises `Round_Fetch` instead of taking a
-  view: the round's signatories then confirm the transaction and learn of
-  it, the one exception to a consumption the operator does not see.
+  excluded, the settlement exercises `Round_Fetch` instead of taking a view:
+  the round's signatories then confirm the transaction and learn of it, an
+  exception to a consumption the operator does not see.
 - **A candidate can be attested and never published.** When publication fails
   for longer than the freshness window, the key holder signs a new candidate
   for the same number and that one becomes the round. A party without the round

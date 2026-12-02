@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="610" viewBox="0 0 1000 610" role="img">
+<title>The contracts of one data set and how they refer to each other</title>
+<desc>The data definition names the canonical verifier. The round head names the definition and its round pointer; the round pointer names the definition and the latest round. A capsule names the definition and its license by contract id and its round by number; a sublicense names its licensor by party.</desc>
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; dominant-baseline: central; text-anchor: middle; }
+.th { font-size: 14px; font-weight: 500; }
+.ts { font-size: 12px; }
+rect { stroke-width: 0.5; }
+.seen rect { fill: #FFE3E3; stroke: #E41939; } .seen .th { fill: #3D0309; } .seen .ts { fill: #AE0822; }
+.note { text-anchor: start; font-size: 12px; fill: #6F6B6B; }
+.arr { stroke: #AE0822; stroke-width: 1.5; fill: none; }
+.view { stroke: #AE0822; stroke-width: 1.5; fill: none; stroke-dasharray: 4 4; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#AE0822" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+
+<rect x="0" y="0" width="1000" height="610" fill="#FFFFFF" stroke="none"/>
+<g class="seen"><rect x="390" y="60" width="220" height="60" rx="8"/>
+<text class="th" x="500" y="80">DataDefinition</text>
+<text class="ts" x="500" y="100">dataId, verifier</text>
+</g>
+<g class="seen"><rect x="740" y="60" width="220" height="60" rx="8"/>
+<text class="th" x="850" y="80">Verifier</text>
+<text class="ts" x="850" y="100">the canonical instance</text>
+</g>
+<line x1="610" y1="78" x2="737" y2="78" class="arr" marker-end="url(#arrow)"/>
+<text class="note" x="650" y="66">verifier</text>
+
+<g class="seen"><rect x="40" y="200" width="220" height="60" rx="8"/>
+<text class="th" x="150" y="220">RoundHead</text>
+<text class="ts" x="150" y="240">consumed by every publication</text>
+</g>
+<g class="seen"><rect x="390" y="200" width="220" height="60" rx="8"/>
+<text class="th" x="500" y="220">RoundPointer</text>
+<text class="ts" x="500" y="240">round, roundNumber, isPaused</text>
+</g>
+<g class="seen"><rect x="740" y="200" width="220" height="60" rx="8"/>
+<text class="th" x="850" y="220">Round</text>
+<text class="ts" x="850" y="240">roundNumber, timestamp, dataHash</text>
+</g>
+<path d="M150 200 L150 90 L387 90" class="arr" marker-end="url(#arrow)"/>
+<text class="note" x="158" y="150">definition</text>
+<line x1="500" y1="200" x2="500" y2="123" class="arr" marker-end="url(#arrow)"/>
+<text class="note" x="508" y="162">definition</text>
+<line x1="260" y1="230" x2="387" y2="230" class="arr" marker-end="url(#arrow)"/>
+<text class="note" x="290" y="218">roundPointer</text>
+<line x1="610" y1="230" x2="737" y2="230" class="arr" marker-end="url(#arrow)"/>
+<text class="note" x="628" y="218">round, the latest</text>
+
+<g class="seen"><rect x="40" y="340" width="220" height="60" rx="8"/>
+<text class="th" x="150" y="360">License</text>
+<text class="ts" x="150" y="380">owner, licensees, delegate</text>
+</g>
+<g class="seen"><rect x="740" y="340" width="220" height="60" rx="8"/>
+<text class="th" x="850" y="360">Capsule</text>
+<text class="ts" x="850" y="380">roundNumber, content, observers</text>
+</g>
+<line x1="740" y1="370" x2="263" y2="370" class="arr" marker-end="url(#arrow)"/>
+<text class="note" x="455" y="358">content.license</text>
+<line x1="850" y1="340" x2="850" y2="263" class="view" marker-end="url(#arrow)"/>
+<text class="note" x="842" y="302" style="text-anchor: end">by roundNumber, not by id</text>
+<path d="M960 370 L985 370 L985 32 L500 32 L500 57" class="arr" marker-end="url(#arrow)"/>
+<text class="note" x="690" y="20">definition</text>
+
+<g class="seen"><rect x="40" y="480" width="220" height="60" rx="8"/>
+<text class="th" x="150" y="500">License (sublicense)</text>
+<text class="ts" x="150" y="520">owned by a licensee</text>
+</g>
+<line x1="150" y1="480" x2="150" y2="403" class="view" marker-end="url(#arrow)"/>
+<text class="note" x="158" y="442">licensor, a party</text>
+
+<line x1="40" y1="585" x2="80" y2="585" class="arr"/><text class="note" x="90" y="585">a ContractId field</text>
+<line x1="300" y1="585" x2="340" y2="585" class="view"/><text class="note" x="350" y="585">a reference by number or by party</text>
+</svg>

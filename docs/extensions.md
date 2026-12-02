@@ -16,7 +16,7 @@ for each, under `extensions/`.
 
 A tool that only reads or retires contracts needs no extension point:
 `caps-capsule-archiver` and `caps-round-archiver` archive capsules and
-rounds through the `RoundHead`, `Capsule` and `Round` interfaces alone.
+rounds through the `Capsule` and `Round` interfaces alone.
 
 ## The shipped extensions
 

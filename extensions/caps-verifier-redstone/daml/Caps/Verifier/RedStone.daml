@@ -40,7 +40,7 @@ template RedStoneVerifier
     observers : [Party]
     signers : [Text]
       -- ^ The oracle nodes' secp256k1 public keys, uncompressed, hex-encoded
-      -- (65 bytes with the 04 prefix, or the 64-byte X||Y).
+      -- (65 bytes with the 04 prefix, the 64-byte X||Y, or DER (SPKI)).
     signerCountThreshold : Int
       -- ^ Minimum number of distinct signers per feed.
     feedIds : [Text]
@@ -66,7 +66,9 @@ template RedStoneVerifier
       view = Api.VerifierView {}
 
       verifier_verifyImpl _self arg =
-        verifyContent (Scheme with signers, signerCountThreshold, feedIds, schemaVersion) arg.capsule.content
+        pure $ verifyContent
+          (Scheme with signers, signerCountThreshold, feedIds, schemaVersion)
+          arg.capsule.content
 
       verifier_verifyRoundImpl _self arg =
         pure $ verifyRound attestationKeys arg.capsule arg.round

@@ -13,7 +13,7 @@ import DA.Assert ((===))
 import DA.List ((!!), last)
 import DA.Optional (isSome)
 import qualified DA.TextMap as TM
-import DA.Time (hours, minutes)
+import DA.Time (RelTime, hours, minutes)
 import Daml.Script
 
 import qualified Caps.Api.CoreV1 as Api
@@ -92,6 +92,9 @@ setUp = do
     otherRound = other.round
 
 -- | Publish the next round a minute after the previous one, as the operator.
+publishNext
+  : Party -> ContractId Api.License -> ContractId Api.RoundHead
+  -> Script Api.CreateRoundResult
 publishNext operator license head = do
   passTime (minutes 1)
   now <- getTime
@@ -107,6 +110,9 @@ publishNext operator license head = do
 
 -- | The operator's archiver for `definition`, keeping the 2 newest rounds,
 -- and an older round for `keepPeriod` after its fixing time.
+createArchiver
+  : Feed -> ContractId Api.DataDefinition -> RelTime
+  -> Script (ContractId RoundArchiver)
 createArchiver feed definition keepPeriod = submit feed.operator $ createCmd RoundArchiver with
   operator = feed.operator, definition, keptRounds = keptRoundCount, keepPeriod
 
@@ -118,6 +124,7 @@ archiveAs feed actor archiver rounds = exerciseCmd archiver RoundArchiver_Archiv
   actor, latest = last feed.rounds, rounds
 
 -- | Whether the operator still sees each of the feed's rounds.
+active : Feed -> Script [Bool]
 active feed = mapA (fmap isSome . queryInterfaceContractId feed.operator) feed.rounds
 
 -- Archiving -----------------------------------------------------------------

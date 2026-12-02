@@ -6,8 +6,8 @@
 # build with dpm, the Daml Package Manager (`dpm install 3.5.12`).
 
 # The DARs the repository ships in dars/, and the packages lint runs over.
-DAR_GLOB := interfaces/*/.daml/dist/*.dar caps-core/.daml/dist/*.dar extensions/*/.daml/dist/*.dar caps-capsule-archiver/.daml/dist/*.dar caps-round-archiver/.daml/dist/*.dar
-DAML_PKGS := $(shell find interfaces caps-core extensions caps-capsule-archiver caps-round-archiver tests-fixtures tests -name daml.yaml -not -path '*/.daml/*' -exec dirname {} \;)
+DAR_GLOB := interfaces/*/.daml/dist/*.dar caps-core/.daml/dist/*.dar extensions/*/.daml/dist/*.dar caps-capsule-archiver/.daml/dist/*.dar caps-round-archiver/.daml/dist/*.dar caps-round-merger/.daml/dist/*.dar
+DAML_PKGS := $(shell find interfaces caps-core extensions caps-capsule-archiver caps-round-archiver caps-round-merger tests-fixtures tests -name daml.yaml -not -path '*/.daml/*' -exec dirname {} \;)
 
 # Where `make test` keeps the transactions of each test for `make visibility`.
 TX_LISTINGS := tests/.daml/transactions

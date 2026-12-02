@@ -125,6 +125,7 @@ capsuleView reader capsule = do
   Some v <- queryInterfaceContractId reader capsule
   pure v
 
+licenseView : Party -> ContractId Api.License -> Script Api.LicenseView
 licenseView reader license = do
   Some v <- queryInterfaceContractId reader license
   pure v
@@ -137,6 +138,7 @@ consumable = Consumable
 twoCredits = Credits 2
 
 -- | A subscription until an hour from now.
+hourSubscription : Script LicenseTerms
 hourSubscription = do
   now <- getTime
   pure $ Subscription $ addRelTime now (hours 1)
@@ -224,6 +226,7 @@ testLicenseWithoutDelegateLeavesNoMarker = do
 
 -- | A reference license of caps-core with an accounting delegate, and the
 -- licensee's sublicense of it with `consumer` as its licensee.
+coreSublicense : Feed -> Script (ContractId Api.License)
 coreSublicense feed = do
   delegate <- toInterfaceContractId <$> submit feed.operator (createCmd AccountingDelegate with
     owner = feed.operator, accountants = [feed.accountant], licensees = [feed.licensee]

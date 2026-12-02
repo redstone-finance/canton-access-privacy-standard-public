@@ -34,19 +34,19 @@ import RedStone.Result (Result(..))
 -- | What a content is verified against: the verifier's fields that the
 -- authenticity check uses.
 data Scheme = Scheme with
-  signers : [Text]
-  signerCountThreshold : Int
-  feedIds : [Text]
-  schemaVersion : Text
+    signers : [Text]
+    signerCountThreshold : Int
+    feedIds : [Text]
+    schemaVersion : Text
 
 -- | Authenticity: `Verified` with the round commitment when the data point
 -- carries exactly the scheme's `feedIds` under its `schemaVersion`, and the
 -- payload's packages, signed by at least `signerCountThreshold` of
 -- `signers`, aggregate to exactly its values at its fixing time; `Rejected`
 -- with every failed check otherwise.
-verifyContent : Scheme -> Api.CapsuleContent -> Update Api.VerificationResult
+verifyContent : Scheme -> Api.CapsuleContent -> Api.VerificationResult
 verifyContent scheme content =
-  pure $ case (check scheme content, commitment content) of
+  case (check scheme content, commitment content) of
     ([], Some dataHash) -> Api.Verified dataHash
     ([], None) -> Api.Rejected [notRedStonePayload]
     (failed, _) -> Api.Rejected failed

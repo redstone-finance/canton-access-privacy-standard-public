@@ -1,0 +1,182 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Compaction for rounds. Every publication leaves a round behind, and
+-- nothing in the standard archives it. The merger folds the rounds behind
+-- the newest into a tree of fixed shape, never inserted into: the rounds are
+-- level 0, and block b of a level holds N consecutive slots of the level
+-- below, rounds bN + 1 to bN + N on level 1, so a level L meta-round covers
+-- N^L rounds. A round old enough is taken into the merger as an entry, its
+-- hash, fixing time and attestation, and archived right away; the genesis
+-- round is never taken and stays a round. Once the entries of all rounds of
+-- a block are in, the block becomes a meta-round holding them; once every
+-- block under a block one level up has its meta-round, they become one
+-- meta-round that refers to them. Rounds may come in any order. An entry
+-- whose fixing time is older than the latest round's by more than the
+-- retention is dropped, so its block never merges. A meta-round the merger
+-- holds goes once its last round is that old: it is archived with everything
+-- below it.
+module Caps.RoundMerger where
+
+import DA.Action (filterA)
+import DA.Foldable (forA_, minimum)
+import DA.List (dedupSort)
+import qualified DA.Map as M
+import DA.Time (RelTime, addRelTime, isLedgerTimeGT, seconds, subTime)
+
+import qualified Caps.Api.CoreV1 as Api
+import Caps.RoundMerger.HeldMetaRound
+import Caps.RoundMerger.Internal.Tree (fetchRound, mergeRounds)
+import Caps.RoundMerger.MetaRound
+import Caps.RoundMerger.MetaRoundRegistry
+import Caps.RoundMerger.MetaRoundRegistryRef
+import Caps.RoundMerger.RoundEntry
+
+-- | One operator's merger for one data definition, co-signed by the
+-- auditors as the rounds are. It carries their authority, so it signs the
+-- meta-rounds and their registry in a merge, which the operator alone
+-- controls. It retires the rounds it takes through `Api.Round_Archive` with
+-- the operator as the actor; the round decides whom it admits. It takes a
+-- latest round and rounds only where its signatories signed them, so a
+-- meta-round holds rounds of the chain alone.
+template RoundMerger
+  with
+    operator : Party
+    auditors : [Party]
+      -- ^ Co-signatories, as on the rounds: the operator writes no entry and
+      -- no meta-round alone.
+    readers : [Party]
+      -- ^ The observers of the merger, of every meta-round and of their
+      -- registry, as of the rounds.
+    definition : ContractId Api.DataDefinition
+      -- ^ The data definition whose rounds this merger folds.
+    fanout : Int
+      -- ^ N: the rounds or meta-rounds one meta-round holds.
+    keptRounds : Int
+      -- ^ K: how many of the newest rounds are never merged.
+    keepPeriod : RelTime
+      -- ^ How long after its fixing time an older round stays a round.
+    retention : RelTime
+      -- ^ X: how far behind the latest round's fixing time an entry, or the
+      -- last round of a held meta-round, may be fixed and still stay.
+    pendingRounds : PendingRounds
+      -- ^ By number, the entries of the taken rounds whose block is not
+      -- complete yet and that are within the retention; the rounds
+      -- themselves are archived.
+    metaRoundRegistry : Optional MetaRoundRegistryRef
+      -- ^ The registry of the meta-rounds the merger holds; None while it
+      -- holds none.
+  where
+    signatory operator, auditors
+    observer readers
+    ensure fanout > 1 && keptRounds > 0 && retention > seconds 0
+
+    -- | Take the rounds of `rounds` at least `keptRounds` behind `latest` that
+    -- were fixed more than `keepPeriod` ago, drop the entries past the
+    -- retention, merge every level 1 block whose N entries are then all
+    -- pending and archive the held meta-rounds past the retention; returns the
+    -- merger, replaced only when its entries or its registry changed. Fails
+    -- when `latest` or any of the rounds is not signed by the merger's
+    -- signatories or belongs to another definition, when a round it takes
+    -- refuses the operator, or when a round is gone, taken earlier. It never
+    -- takes the genesis round.
+    nonconsuming choice RoundMerger_Merge : ContractId RoundMerger
+      with
+        latest : ContractId Api.Round
+          -- ^ The newest round the operator knows.
+        rounds : [ContractId Api.Round]
+          -- ^ In any order.
+      controller operator
+      do
+        let signers = dedupSort $ signatory this
+        latestRound <- fetch latest
+        let current = view latestRound
+        assertMsg "latest round belongs to another definition" $
+          current.definition == definition
+        assertMsg "latest round is not signed by the merger's signatories" $
+          dedupSort (signatory latestRound) == signers
+        roundContracts <- forA rounds fetch
+        forA_ roundContracts \round -> do
+          assertMsg "round belongs to another definition" $
+            (view round).definition == definition
+          assertMsg "round is not signed by the merger's signatories" $
+            dedupSort (signatory round) == signers
+        let views = map view roundContracts
+            createMetaRound (fromRound, toRound) content lastTimestamp =
+              create MetaRound with
+                operator, auditors, readers, definition, fromRound, toRound
+                lastTimestamp, content
+            archiveRound round =
+              exercise round Api.Round_Archive with actor = operator
+            mergeable (round : Api.RoundView) =
+              if round.roundNumber > 0
+                  && round.roundNumber + keptRounds <= current.roundNumber
+                then isLedgerTimeGT $ addRelTime round.timestamp keepPeriod
+                else pure False
+            expired lastTimestamp =
+              subTime current.timestamp lastTimestamp > retention
+            register held = if M.null held
+              then pure None
+              else do
+                registry <- create MetaRoundRegistry with
+                  operator, auditors, readers, definition, metaRounds = held
+                pure $ Some MetaRoundRegistryRef with
+                  registry
+                  oldestLastTimestamp =
+                    minimum $ map (.lastTimestamp) $ M.values held
+        taken <- filterA (mergeable . snd) $ zip rounds views
+        (pending, stillHeld) <- mergeRounds createMetaRound archiveRound fanout
+          expired taken pendingRounds
+          ( (.oldestLastTimestamp) <$> metaRoundRegistry
+          , releaseRegistry metaRoundRegistry )
+        newRegistry <- optional (pure metaRoundRegistry) register stillHeld
+        if (pending, newRegistry) == (pendingRounds, metaRoundRegistry)
+          then pure self
+          else exercise self RoundMerger_Replace with
+            pendingRounds = pending, metaRoundRegistry = newRegistry
+
+    -- | Replace the merger with the state `RoundMerger_Merge` arrived at.
+    choice RoundMerger_Replace : ContractId RoundMerger
+      with
+        pendingRounds : PendingRounds
+          -- ^ The pending entries, by round number.
+        metaRoundRegistry : Optional MetaRoundRegistryRef
+          -- ^ The registry of the held meta-rounds, if any.
+      controller operator, auditors
+      do
+        create this with pendingRounds, metaRoundRegistry
+
+    -- | Return the view of round `roundNumber`, which the merger took and still
+    -- keeps, to a caller that names the merger's signatories: from its entry
+    -- while its block is incomplete, otherwise through `MetaRound_Fetch` on the
+    -- level 1 meta-round below the held meta-round that covers it. The caller
+    -- witnesses the fetch of the registry and of every meta-round on the way,
+    -- and one that sees the merger by disclosure needs them disclosed too.
+    nonconsuming choice RoundMerger_Fetch : Api.RoundView
+      with
+        actor : Party
+          -- ^ The party fetching the round; sole controller.
+        signatories : [Party]
+          -- ^ The parties that sign the feed's rounds.
+        roundNumber : Int
+      controller actor
+      do
+        assertMsg "merger is not signed by the named signatories" $
+          dedupSort (signatory this) == dedupSort signatories
+        case M.lookup roundNumber pendingRounds of
+          Some entry -> pure $ entryView definition roundNumber entry
+          None -> do
+            held <- case metaRoundRegistry of
+              Some ref -> (.metaRounds) <$> fetch ref.registry
+              None -> pure M.empty
+            case find (covers roundNumber . fst) $ M.toList held of
+              Some (_, HeldMetaRound{metaRound}) ->
+                fetchRound fanout metaRound $
+                  MetaRound_Fetch with actor, signatories, roundNumber
+              None -> abort "merger holds no entry of the round"
+
+-- | Release the registry a merger names, if any, and return the meta-rounds
+-- it held.
+releaseRegistry : Optional MetaRoundRegistryRef -> Update HeldMetaRounds
+releaseRegistry = optional (pure M.empty) \ref ->
+  exercise ref.registry MetaRoundRegistry_Release

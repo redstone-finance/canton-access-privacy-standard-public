@@ -68,6 +68,7 @@ template AccountingDelegate
           licensees = arg.licensees
 
 -- | The key of the weight in the context of a distribution report.
+weight_key : Text
 weight_key = "weight"
 
 -- | The weight of a distribution reported without a context: paid for by

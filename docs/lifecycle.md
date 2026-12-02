@@ -75,9 +75,8 @@ withhold a round or lag. A consumer that does not trust a single one reads
 from several and compares, as Canton recommends for any party reading
 through nodes it does not run, and treats a disagreement as a withheld
 round. The consumer passes the round's view to its verifier, which is all
-verification takes.
-A transaction that must rest on the ledger's own round exercises
-`Round_Fetch` on the round, attached as a
+verification takes. A transaction that must rest on the ledger's own round
+exercises `Round_Fetch` on the round, attached as a
 [disclosed contract](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure)
 built from the created event and its blob as the read node returns them;
 a plain fetch would fail, since it needs a stakeholder among its
@@ -145,8 +144,9 @@ capsule to its round's contract id. A consumer must be told that
 canonicality is verifiable within the retention window only.
 
 **Possible extension: round compaction.** A deployment that wants the
-hashes and fixing times of older rounds kept on the ledger without a
-contract per round can fold them into a tree instead of dropping them; see
+hashes, fixing times and attestations of older rounds kept on the ledger
+without a contract per round can fold them into a tree instead of dropping
+them, as an alternative to the round archiver; see
 [round-compaction.md](round-compaction.md).
 
 ## Verifiers
@@ -224,20 +224,21 @@ modified.
 
 **Retention.** The standard does not archive capsules, and a consumer that
 has read one may still be using it. A distributor that runs no archiver
-keeps every capsule it ever distributed ([costs.md](costs.md)). The reference retention is the one a
-RedStone price pill follows: keep the capsules of the newest `keptRounds`
-rounds regardless of age, and past them each capsule until `keepPeriod`
-after its fixing time. `CapsuleArchiver` (package `caps-capsule-archiver`)
-implements it for one distributor and one definition: it carries the
-distributor's authority, and `CapsuleArchiver_Archive` archives, for any
-actor that sees the archiver and the capsules, those of the given capsules
-that are stale by the rule. The current round is that of the distributor's
-newest capsule, which the actor names: a distributor needs no sight of the
-head, and naming an older capsule only keeps more. The archive fails on a
-capsule of another definition and on a newest capsule the distributor did
-not sign. A capsule of another distributor fails the archive
-for want of that distributor's authority, so each distributor runs its own
-archiver and the operator cannot retire a licensee's capsules.
+keeps every capsule it ever distributed ([costs.md](costs.md)). The
+reference retention is the one a RedStone price pill follows: keep the
+capsules of the newest `keptRounds` rounds regardless of age, and past
+them each capsule until `keepPeriod` after its fixing time.
+`CapsuleArchiver` (package `caps-capsule-archiver`) implements it for one
+distributor and one definition: it carries the distributor's authority,
+and `CapsuleArchiver_Archive` archives, for any actor that sees the
+archiver and the capsules, those of the given capsules that are stale by
+the rule. The current round is that of the distributor's newest capsule,
+which the actor names: a distributor needs no sight of the head, and
+naming an older capsule only keeps more. The archive fails on a capsule of
+another definition and on a newest capsule the distributor did not sign. A
+capsule of another distributor fails the archive for want of that
+distributor's authority, so each distributor runs its own archiver and the
+operator cannot retire a licensee's capsules.
 
 **Who runs it.** The distributor's automation, on a schedule, with the
 capsules it holds; or any party the distributor discloses the archiver to,

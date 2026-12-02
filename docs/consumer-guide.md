@@ -17,10 +17,9 @@ without the second it verifies only through a round's attestation.
 
 1. **Pin the definition.** Obtain the `DataDefinition` contract id from the
    operator and read its view where you read the rounds: from a read node,
-   as the readers party, or from your own participant where you are named
-   a reader. Keep the contract id:
-   every capsule and round you accept must carry it. The `dataId` is a
-   label for humans.
+   as the readers party, or from your own participant where you are named a
+   reader. Keep the contract id: every capsule and round you accept must
+   carry it. The `dataId` is a label for humans.
 
 2. **Read the canonical verifier.** The definition's `verifier` is a
    contract the operator makes visible to readers through the template's
@@ -121,7 +120,10 @@ fixed in that round: a capsule claiming a round it does not belong to, or
 content that differs from the round's commitment. If you find no round of
 that number, the capsule is unverifiable: either you are not a reader, or
 the round has been retired under the operator's retention
-([lifecycle.md](lifecycle.md)), or the capsule was never published.
+([lifecycle.md](lifecycle.md)), or the capsule was never published. Where
+the deployment folds retired rounds into a tree, the view of a retired
+round stays on the ledger for the merger's retention
+([round-compaction.md](round-compaction.md)).
 
 If you find two rounds of one number for one definition, stop: under the
 reference governance that takes the operator and every auditor acting
@@ -138,10 +140,9 @@ means that a key the verifier names signed that content for that round number;
 `["round attestation matches no key"]` means nobody did, and the view is the
 presenter's own. The feed's verifier names the keys, or none; a feed without
 attestation keys is verifiable only against the round itself, read or taken
-through `Round_Fetch`. A consumer that receives
-capsules outside the ledger, or verifies without a participant, runs the
-same checks on the same pair of views; [off-ledger.md](off-ledger.md)
-describes them and the encodings.
+through `Round_Fetch`. A consumer that receives capsules outside the ledger, or
+verifies without a participant, runs the same checks on the same pair of views;
+[off-ledger.md](off-ledger.md) describes them and the encodings.
 
 The round binds what your verifier's commitment covers, and the
 authenticity check binds the rest of the data point to the signed data,

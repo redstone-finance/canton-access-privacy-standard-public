@@ -1,0 +1,20 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+module Caps.RoundMerger.HeldMetaRound where
+
+import qualified DA.Map as M
+
+import Caps.RoundMerger.MetaRound
+
+-- | A meta-round as a `MetaRoundRegistry` holds it.
+data HeldMetaRound = HeldMetaRound with
+    metaRound : ContractId MetaRound
+    lastTimestamp : Time
+      -- ^ The meta-round's `lastTimestamp`, so that a merge tells without a
+      -- fetch whether it goes.
+  deriving (Eq, Show, Serializable)
+
+-- | The meta-rounds a merger holds, not yet in one a level up, by the first
+-- and last round they cover.
+type HeldMetaRounds = M.Map (Int, Int) HeldMetaRound

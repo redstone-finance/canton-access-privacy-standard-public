@@ -121,8 +121,8 @@ the retention window therefore rests on kept presentations and the
 attestation key, or on a longer window for the rounds alone, which are the
 cheapest line of every table. There are also ways of folding retired
 rounds that keep them checkable on the ledger; compaction into a tree
-([round-compaction.md](round-compaction.md)) is one, described as a
-possible extension.
+([round-compaction.md](round-compaction.md)) is one, an alternative to the
+round archiver.
 
 ## Traffic
 

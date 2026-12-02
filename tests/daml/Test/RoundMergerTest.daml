@@ -1,0 +1,745 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Tests of the round merger on rounds published through the reference
+-- implementation with the test verifier: the newest rounds stay, an older
+-- round stays for the keep period, every other round is taken as an entry and
+-- archived, the genesis round stays a round, the entries of an incomplete
+-- block wait for the rest, blocks complete in any order, full blocks of a
+-- level become a meta-round a level up, an entry past the retention is
+-- dropped, a held meta-round past the retention goes with everything below
+-- it, also before it joins a parent, the registry is replaced only when a
+-- block merges or a meta-round goes, a merged round's view is fetched from
+-- its level 1 meta-round and not from one above, any taken round's through
+-- the merger, only the operator merges, an older latest round only keeps
+-- more, the operator alone writes no merger, meta-round, registry or entry
+-- and archives no meta-round or registry, the latest round and the rounds
+-- must be the merger's definition's and signed by the merger's signatories, a
+-- round taken before is refused, a merge that changes none of the merger's
+-- entries or registry returns the merger itself, and a merger with a block of
+-- one round, no kept round or no retention cannot be created.
+module Test.RoundMergerTest where
+
+import DA.Assert ((===))
+import DA.List ((!!), last, sort)
+import qualified DA.Map as M
+import DA.Optional (catOptionals, isSome)
+import qualified DA.TextMap as TM
+import DA.Time (RelTime, hours, minutes, seconds)
+import Daml.Script
+
+import qualified Caps.Api.CoreV1 as Api
+import Caps.Core.DataDefinition
+import Caps.Core.License (License(..))
+import Caps.RoundMerger
+import Caps.RoundMerger.MetaRound
+import Caps.RoundMerger.MetaRoundRegistry
+import Caps.RoundMerger.MetaRoundRegistryRef
+import Caps.RoundMerger.RoundEntry
+import Caps.Test.Fixtures.ForeignRound
+import Caps.Test.Fixtures.TestVerifier
+import DataStandard.DataPointV1 (PublishedDataPointView(..))
+import DataStandard.Utils (AnyValue(..), emptyMetadata)
+
+-- Fixture -------------------------------------------------------------------
+
+data Feed = Feed with
+    operator : Party
+    auditor : Party
+    reader : Party
+      -- ^ Reads the feed.
+    definition : ContractId Api.DataDefinition
+    head : ContractId Api.RoundHead
+      -- ^ The head after the last round.
+    latest : ContractId Api.Round
+      -- ^ The last round, the newest of `rounds`.
+    license : ContractId Api.License
+      -- ^ The root license every round is published under.
+    rounds : [ContractId Api.Round]
+      -- ^ Rounds 0 to `publishedRounds`, the genesis round first.
+    otherRound : ContractId Api.Round
+      -- ^ Round 1 of the second definition.
+
+nodesTag : Text
+nodesTag = "signed-by-nodes"
+
+-- | The secret the feed's rounds are attested with.
+attestationKey : Text
+attestationKey = "data-producer-key"
+
+-- | The rounds published after the genesis round, a minute apart.
+publishedRounds : Int
+publishedRounds = 14
+
+-- | The merger's N.
+blockSize : Int
+blockSize = 3
+
+-- | The merger's K: at round 14, rounds 11 to 14 stay.
+keptRoundCount : Int
+keptRoundCount = 4
+
+-- | A retention longer than the whole feed: nothing goes.
+longRetention : RelTime
+longRetention = hours 1
+
+-- | Round 10 is fixed 4 minutes before round 14 and every round before it
+-- earlier: at round 14 rounds 1 to 9 are past this retention.
+shortRetention : RelTime
+shortRetention = minutes 4
+
+-- | Round 1 is fixed 13 minutes before round 14: within this retention, and
+-- past it at round 15. Round 3 is past it at round 17, round 9 at round 23.
+mediumRetention : RelTime
+mediumRetention = minutes 13
+
+-- | Fourteen rounds after the genesis round, a minute apart, and before them
+-- one round of a second definition. The reader reads both feeds, so it sees
+-- the round pointers and the rounds; the licensee observes their heads.
+setUp : Script Feed
+setUp = do
+  operator <- allocateParty "Operator"
+  auditor <- allocateParty "Auditor"
+  reader <- allocateParty "Reader"
+  licensee <- allocateParty "Licensee"
+
+  verifierCid <- submit operator $ createCmd TestVerifier with
+    owner = operator, acceptedTag = nodesTag, observers = [licensee]
+    attestationKeys = [attestationKey]
+    maxBehind = hours 1, maxAhead = minutes 5
+  let bootstrap dataId = do
+        proposal <- submit operator $ createCmd DefinitionProposal with
+          dataId, operator, auditors = [auditor], readers = [reader]
+          headObservers = [licensee]
+          verifier = toInterfaceContractId verifierCid
+          publishers = None, accepted = []
+        accepted <- submit auditor $
+          exerciseCmd proposal DefinitionProposal_Accept with auditor
+        submit operator $ exerciseCmd accepted DefinitionProposal_Finalize
+      rootLicense definition =
+        toInterfaceContractId @Api.License <$> submit operator do
+          createCmd License with
+            definition, owner = operator, licensor = operator
+            operator, licensees = [licensee], licenseType = AVText "root"
+            validUntil = None, delegate = None
+  (definitionCid, headCid) <- bootstrap "BTC/USD"
+  (otherDefinitionCid, otherHeadCid) <- bootstrap "ETH/USD"
+  let definition = toInterfaceContractId @Api.DataDefinition definitionCid
+      genesisHead = toInterfaceContractId @Api.RoundHead headCid
+  license <- rootLicense definition
+  otherLicense <- rootLicense $
+    toInterfaceContractId @Api.DataDefinition otherDefinitionCid
+  genesisPointer <- pointerOf operator genesisHead
+  Some genesis <- queryInterfaceContractId operator genesisPointer
+
+  other <- publishNext operator otherLicense $
+    toInterfaceContractId @Api.RoundHead otherHeadCid
+  (head, published) <-
+    publishRounds operator license genesisHead publishedRounds
+  pure Feed with
+    operator, auditor, reader, definition, head, license
+    latest = last published
+    rounds = genesis.round :: published
+    otherRound = other.round
+
+-- | The round pointer `head` names, as `party` sees it.
+pointerOf
+  : Party -> ContractId Api.RoundHead -> Script (ContractId Api.RoundPointer)
+pointerOf party head = do
+  Some headView <- queryInterfaceContractId party head
+  pure headView.roundPointer
+
+-- | Publish the next round a minute after the previous one, as the operator,
+-- attested with the data producer's key.
+publishNext
+  : Party -> ContractId Api.License -> ContractId Api.RoundHead
+  -> Script Api.CreateRoundResult
+publishNext operator license head = do
+  passTime $ minutes 1
+  now <- getTime
+  Some headView <- queryInterfaceContractId operator head
+  let dataPoint = PublishedDataPointView with
+        distributor = operator, publishedAt = now, schemaVersion = "quote-1"
+        values = TM.fromList [("price", AVDecimal 50000.0)]
+        metadata = emptyMetadata
+  submit operator $ exerciseCmd head Api.RoundHead_CreateRound with
+    actor = operator
+    attestation = Some $ testAttestation attestationKey Api.RoundView with
+      definition = headView.definition
+      roundNumber = headView.roundNumber + 1, timestamp = now
+      dataHash = testCommitment dataPoint, attestation = None
+    content = Api.CapsuleContent with
+      dataPoint
+      payload = AVText nodesTag
+      license
+
+-- | Publish `count` rounds a minute apart, as the operator; returns the
+-- last head and the rounds, oldest first.
+publishRounds
+  : Party -> ContractId Api.License -> ContractId Api.RoundHead -> Int
+  -> Script (ContractId Api.RoundHead, [ContractId Api.Round])
+publishRounds operator license head count
+  | count == 0 = pure (head, [])
+  | otherwise = do
+      result <- publishNext operator license head
+      (latest, rounds) <- publishRounds operator license result.head $ count - 1
+      pure (latest, result.round :: rounds)
+
+-- | The merger for the feed's definition, keeping every tree.
+createMerger : Feed -> Script (ContractId RoundMerger)
+createMerger = createMergerKeeping longRetention
+
+-- | The merger for the feed's definition with `retention`, taking a round as
+-- soon as it is behind the kept ones.
+createMergerKeeping : RelTime -> Feed -> Script (ContractId RoundMerger)
+createMergerKeeping = createMergerWith $ seconds 0
+
+-- | The merger for the feed's definition with `keepPeriod` and `retention`,
+-- created by the operator and the auditor together and observed by the
+-- feed's reader.
+createMergerWith : RelTime -> RelTime -> Feed -> Script (ContractId RoundMerger)
+createMergerWith keepPeriod retention feed =
+  submit (actAs [feed.operator, feed.auditor]) $
+    createCmd (operatorsMerger feed) with
+      auditors = [feed.auditor], readers = [feed.reader], keepPeriod, retention
+
+-- | A merger for the feed's definition that no auditor signs.
+operatorsMerger : Feed -> RoundMerger
+operatorsMerger feed = RoundMerger with
+  operator = feed.operator, auditors = [], readers = []
+  definition = feed.definition, fanout = blockSize
+  keptRounds = keptRoundCount, keepPeriod = seconds 0, retention = longRetention
+  pendingRounds = M.empty, metaRoundRegistry = None
+
+-- | Merge `rounds`, naming `latest` as the latest round.
+merge
+  : ContractId Api.Round -> ContractId RoundMerger -> [ContractId Api.Round]
+  -> Commands (ContractId RoundMerger)
+merge latest merger rounds =
+  exerciseCmd merger RoundMerger_Merge with latest, rounds
+
+-- | Level 1 block `index` of the feed: rounds index * N + 1 to index * N + N.
+block : Feed -> Int -> [ContractId Api.Round]
+block feed index = take blockSize $ drop (index * blockSize + 1) feed.rounds
+
+-- | The numbers of the feed's rounds the operator still sees.
+activeRounds : Feed -> Script [Int]
+activeRounds feed =
+  map (.roundNumber) . catOptionals <$>
+    mapA (queryInterfaceContractId feed.operator) feed.rounds
+
+-- | The meta-rounds the operator sees, as first round, last round and contract.
+metaRoundsOf : Feed -> Script [(Int, Int, ContractId MetaRound)]
+metaRoundsOf feed =
+  sort . map (\(cid, node) -> (node.fromRound, node.toRound, cid)) <$>
+    query @MetaRound feed.operator
+
+-- | The entry a merger keeps of each of `rounds`.
+entriesOf : Feed -> [ContractId Api.Round] -> Script [RoundEntry]
+entriesOf feed rounds = do
+  views <- catOptionals <$> mapA (queryInterfaceContractId feed.operator) rounds
+  pure $ map (\round -> RoundEntry with
+    hash = round.dataHash, timestamp = round.timestamp
+    attestation = round.attestation) views
+
+-- | The registry `merger` names.
+registryOf
+  : Feed -> ContractId RoundMerger -> Script (Optional MetaRoundRegistryRef)
+registryOf feed merger = do
+  Some state <- queryContractId feed.operator merger
+  pure state.metaRoundRegistry
+
+-- | What `merger` holds: the numbers of the pending entries and, by the
+-- rounds they cover, the meta-rounds of its registry.
+stateOf
+  : Feed -> ContractId RoundMerger
+  -> Script ([Int], M.Map (Int, Int) (ContractId MetaRound))
+stateOf feed merger = do
+  Some state <- queryContractId feed.operator merger
+  held <- case state.metaRoundRegistry of
+    None -> pure M.empty
+    Some ref -> do
+      Some registry <- queryContractId feed.operator ref.registry
+      pure $ (.metaRound) <$> registry.metaRounds
+  pure (M.keys state.pendingRounds, held)
+
+-- Merging -------------------------------------------------------------------
+
+testKeepsTheNewestRounds : Script ()
+testKeepsTheNewestRounds = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- The latest round is 14: rounds 11 to 14 are the kept ones, every
+  -- other round but the genesis round is taken and archived.
+  _ <- submit feed.operator $ merge feed.latest merger feed.rounds
+  remaining <- activeRounds feed
+  remaining === 0 :: [11 .. publishedRounds]
+
+testKeepsARoundForTheKeepPeriod : Script ()
+testKeepsARoundForTheKeepPeriod = do
+  feed <- setUp
+  merger <- createMergerWith (minutes 10) longRetention feed
+  -- Rounds 1 to 10 are behind the kept ones, but only rounds 1 to 3 were
+  -- fixed more than 10 minutes ago; a minute later so was round 4.
+  taken <- submit feed.operator $ merge feed.latest merger feed.rounds
+  remaining <- activeRounds feed
+  remaining === 0 :: [4 .. publishedRounds]
+  passTime $ minutes 1
+  _ <- submit feed.operator $ merge feed.latest taken $ drop 4 feed.rounds
+  later <- activeRounds feed
+  later === 0 :: [5 .. publishedRounds]
+
+testLeavesTheGenesisRound : Script ()
+testLeavesTheGenesisRound = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Round 0 is far enough behind, but the merger leaves it a round, as the
+  -- round archiver does: the merge takes nothing.
+  unchanged <- submit feed.operator $
+    merge feed.latest merger $ take 1 feed.rounds
+  remaining <- activeRounds feed
+  remaining === [0 .. publishedRounds]
+  unchanged === merger
+
+testTakesTheRoundsOfAnIncompleteBlock : Script ()
+testTakesTheRoundsOfAnIncompleteBlock = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Rounds 1 and 4 belong to different blocks, neither of them complete:
+  -- the merger keeps their entries and archives them.
+  merged <- submit feed.operator $
+    merge feed.latest merger [feed.rounds !! 4, feed.rounds !! 1]
+  remaining <- activeRounds feed
+  remaining === [0, 2, 3] ++ [5 .. publishedRounds]
+  state <- stateOf feed merged
+  state === ([1, 4], M.empty)
+
+testRefusesATakenRound : Script ()
+testRefusesATakenRound = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Round 9 is taken, and so gone, after the first merge.
+  merged <- submit feed.operator $ merge feed.latest merger feed.rounds
+  submitMustFail feed.operator $ merge feed.latest merged [feed.rounds !! 9]
+
+-- Naming an older round as the latest only keeps more: counted from round
+-- 12, rounds 9 and 10 are among the 4 newest and stay.
+testAnOlderLatestKeepsMore : Script ()
+testAnOlderLatestKeepsMore = do
+  feed <- setUp
+  merger <- createMerger feed
+  _ <- submit feed.operator $ merge (feed.rounds !! 12) merger feed.rounds
+  remaining <- activeRounds feed
+  remaining === 0 :: [9 .. publishedRounds]
+
+testCompletesABlockFromTakenRounds : Script ()
+testCompletesABlockFromTakenRounds = do
+  feed <- setUp
+  merger <- createMerger feed
+  [ninth] <- entriesOf feed [feed.rounds !! 9]
+  -- At round 14 the merger takes round 10; two rounds later rounds 11 and
+  -- 12 complete its block.
+  taken <- submit feed.operator $ merge feed.latest merger feed.rounds
+  (_, later) <- publishRounds feed.operator feed.license feed.head 2
+  let latest = last later
+  merged <- submit feed.operator $
+    merge latest taken $ take 2 $ drop 11 feed.rounds
+  remaining <- activeRounds feed
+  remaining === 0 :: [13 .. publishedRounds]
+  (pending, held) <- stateOf feed merged
+  (pending, M.keys held) === ([], [(1, 9), (10, 12)])
+  -- Tree 1 to 9 goes first, at round 9's fixing time plus the retention.
+  Some registry <- registryOf feed merged
+  registry.oldestLastTimestamp === ninth.timestamp
+
+testHoldsTheMergedRounds : Script ()
+testHoldsTheMergedRounds = do
+  feed <- setUp
+  merger <- createMerger feed
+  entries <- entriesOf feed $ block feed 0
+  _ <- submit feed.operator $ merge feed.latest merger $ block feed 0
+  [(_, node)] <- query @MetaRound feed.operator
+  (node.fromRound, node.toRound, node.content) === (1, 3, Rounds entries)
+
+testMergesBlocksInAnyOrder : Script ()
+testMergesBlocksInAnyOrder = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Blocks 2, 0 and 1 in that order: the last call completes their parent.
+  afterBlock2 <- submit feed.operator $ merge feed.latest merger $ block feed 2
+  afterBlock0 <- submit feed.operator $
+    merge feed.latest afterBlock2 $ block feed 0
+  afterBlock1 <- submit feed.operator $
+    merge feed.latest afterBlock0 $ block feed 1
+  [(1, 3, block0), (1, 9, parent), (4, 6, block1), (7, 9, block2)] <-
+    metaRoundsOf feed
+  Some node <- queryContractId feed.operator parent
+  node.content === MetaRounds [block0, block1, block2]
+  (_, held) <- stateOf feed afterBlock1
+  held === M.fromList [((1, 9), parent)]
+
+testBuildsTheTreeLevelByLevel : Script ()
+testBuildsTheTreeLevelByLevel = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Rounds 1 to 9 make three level 1 blocks and one of level 2, the only
+  -- one the merger still holds, next to the entry of round 10.
+  merged <- submit feed.operator $ merge feed.latest merger feed.rounds
+  [(1, 3, _), (1, 9, top), (4, 6, _), (7, 9, _)] <- metaRoundsOf feed
+  state <- stateOf feed merged
+  state === ([10], M.fromList [((1, 9), top)])
+
+-- Retention -----------------------------------------------------------------
+
+testDropsTheEntriesPastTheRetention : Script ()
+testDropsTheEntriesPastTheRetention = do
+  feed <- setUp
+  merger <- createMergerKeeping shortRetention feed
+  -- Rounds 1 to 9 are past the retention when taken: their entries are
+  -- dropped, so no block of them merges; round 10 waits for its block and
+  -- round 0 stays a round.
+  merged <- submit feed.operator $ merge feed.latest merger feed.rounds
+  remaining <- activeRounds feed
+  remaining === 0 :: [11 .. publishedRounds]
+  nodes <- metaRoundsOf feed
+  nodes === []
+  state <- stateOf feed merged
+  state === ([10], M.empty)
+
+testDropsAPendingEntryOnceItAges : Script ()
+testDropsAPendingEntryOnceItAges = do
+  feed <- setUp
+  merger <- createMergerKeeping mediumRetention feed
+  -- Round 1 is within the retention at round 14 and past it at round 15.
+  taken <- submit feed.operator $ merge feed.latest merger [feed.rounds !! 1]
+  before <- stateOf feed taken
+  before === ([1], M.empty)
+  (_, later) <- publishRounds feed.operator feed.license feed.head 1
+  let latest = last later
+  merged <- submit feed.operator $ merge latest taken []
+  after <- stateOf feed merged
+  after === ([], M.empty)
+
+testArchivesATreeOnceItAges : Script ()
+testArchivesATreeOnceItAges = do
+  feed <- setUp
+  merger <- createMergerKeeping mediumRetention feed
+  -- Tree 1 to 9 is within the retention at round 14 and past it at round
+  -- 23, when it goes with its three blocks and the registry holding it;
+  -- round 10 is still within it.
+  kept <- submit feed.operator $ merge feed.latest merger feed.rounds
+  before <- metaRoundsOf feed
+  map (\(fromRound, toRound, _) -> (fromRound, toRound)) before
+    === [(1, 3), (1, 9), (4, 6), (7, 9)]
+  (_, later) <- publishRounds feed.operator feed.license feed.head 9
+  let latest = last later
+  merged <- submit feed.operator $ merge latest kept []
+  after <- metaRoundsOf feed
+  after === []
+  registries <- query @MetaRoundRegistry feed.operator
+  registries === []
+  state <- stateOf feed merged
+  state === ([10], M.empty)
+
+testArchivesAnExpiredBlockBeforeJoiningIt : Script ()
+testArchivesAnExpiredBlockBeforeJoiningIt = do
+  feed <- setUp
+  merger <- createMergerKeeping mediumRetention feed
+  -- Block 1 to 3 merges at round 14 and is past the retention at round 17,
+  -- where blocks 4 to 6 and 7 to 9 merge: it goes first, so the three never
+  -- become one meta-round.
+  firstBlock <- submit feed.operator $ merge feed.latest merger $ block feed 0
+  (_, later) <- publishRounds feed.operator feed.license feed.head 3
+  let latest = last later
+  merged <- submit feed.operator $
+    merge latest firstBlock $ block feed 1 ++ block feed 2
+  nodes <- metaRoundsOf feed
+  map (\(fromRound, toRound, _) -> (fromRound, toRound)) nodes
+    === [(4, 6), (7, 9)]
+  (_, held) <- stateOf feed merged
+  M.keys held === [(4, 6), (7, 9)]
+
+testLeavesTheRegistryWhenNoBlockMerges : Script ()
+testLeavesTheRegistryWhenNoBlockMerges = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- At round 15 round 11 joins round 10, and their block still waits for
+  -- round 12: the merger is replaced, its registry is not.
+  taken <- submit feed.operator $ merge feed.latest merger feed.rounds
+  before <- registryOf feed taken
+  (_, later) <- publishRounds feed.operator feed.license feed.head 1
+  let latest = last later
+  merged <- submit feed.operator $ merge latest taken [feed.rounds !! 11]
+  after <- registryOf feed merged
+  (pending, _) <- stateOf feed merged
+  (isSome after, after, pending) === (True, before, [10, 11])
+
+testStaysTheSameWhenNothingChanges : Script ()
+testStaysTheSameWhenNothingChanges = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Rounds 11 to 14 are the kept ones: nothing to take.
+  unchanged <- submit feed.operator $
+    merge feed.latest merger $ drop 11 feed.rounds
+  unchanged === merger
+
+-- Checking a merged round ---------------------------------------------------
+
+testFetchesAMergedRoundFromItsMetaRound : Script ()
+testFetchesAMergedRoundFromItsMetaRound = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Round 2 as the ledger held it, attestation included, before block 1 to 3
+  -- takes it.
+  Some second <- queryInterfaceContractId feed.reader $ feed.rounds !! 2
+  _ <- submit feed.operator $ merge feed.latest merger $ block feed 0
+  [(metaRound, _)] <- query @MetaRound feed.reader
+  let fetchRound signatories roundNumber =
+        exerciseCmd metaRound MetaRound_Fetch with
+          actor = feed.reader, signatories, roundNumber
+  fetched <- submit feed.reader $ fetchRound [feed.operator, feed.auditor] 2
+  (fetched, isSome fetched.attestation) === (second, True)
+  -- Round 4 is not in the block, and the operator alone does not sign it.
+  submitMustFail feed.reader $ fetchRound [feed.operator, feed.auditor] 4
+  submitMustFail feed.reader $ fetchRound [feed.operator] 2
+  -- A party that does not observe the meta-round takes the view by
+  -- disclosure.
+  client <- allocateParty "Client"
+  let fetchAsClient = exerciseCmd metaRound MetaRound_Fetch with
+        actor = client, signatories = [feed.operator, feed.auditor]
+        roundNumber = 2
+  submitMustFail client fetchAsClient
+  Some disclosure <- queryDisclosure feed.reader metaRound
+  disclosed <- submit (actAs client <> disclose disclosure) fetchAsClient
+  disclosed === second
+
+-- A meta-round above level 1 holds the meta-rounds below it and no entry,
+-- so round 2 comes from block 1 to 3 and not from tree 1 to 9 above it.
+testFetchesNoRoundFromAHigherMetaRound : Script ()
+testFetchesNoRoundFromAHigherMetaRound = do
+  feed <- setUp
+  merger <- createMerger feed
+  _ <- submit feed.operator $ merge feed.latest merger feed.rounds
+  [(1, 3, block0), (1, 9, top), _, _] <- metaRoundsOf feed
+  let fetchRound metaRound = exerciseCmd metaRound MetaRound_Fetch with
+        actor = feed.reader, signatories = [feed.operator, feed.auditor]
+        roundNumber = 2
+  _ <- submit feed.reader $ fetchRound block0
+  submitMustFail feed.reader $ fetchRound top
+
+-- A round taken before its block is complete is in no meta-round yet: the
+-- merger returns its view from the entry it holds.
+testFetchesAPendingRoundFromTheMerger : Script ()
+testFetchesAPendingRoundFromTheMerger = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Round 1 as the ledger held it, attestation included, before the merger
+  -- takes it; its block waits for rounds 2 and 3.
+  Some first <- queryInterfaceContractId feed.reader $ feed.rounds !! 1
+  taken <- submit feed.operator $ merge feed.latest merger [feed.rounds !! 1]
+  let fetchRound signatories roundNumber =
+        exerciseCmd taken RoundMerger_Fetch with
+          actor = feed.reader, signatories, roundNumber
+  fetched <- submit feed.reader $ fetchRound [feed.operator, feed.auditor] 1
+  (fetched, isSome fetched.attestation) === (first, True)
+  -- Round 2 is not taken, and the operator alone does not sign the merger.
+  submitMustFail feed.reader $ fetchRound [feed.operator, feed.auditor] 2
+  submitMustFail feed.reader $ fetchRound [feed.operator] 1
+  -- A party that does not observe the merger takes the view by disclosure.
+  client <- allocateParty "Client"
+  let fetchAsClient = exerciseCmd taken RoundMerger_Fetch with
+        actor = client, signatories = [feed.operator, feed.auditor]
+        roundNumber = 1
+  submitMustFail client fetchAsClient
+  Some disclosure <- queryDisclosure feed.reader taken
+  disclosed <- submit (actAs client <> disclose disclosure) fetchAsClient
+  disclosed === first
+
+-- The merger also returns a merged round's view, from the level 1 meta-round
+-- below the held meta-round that covers it.
+testFetchesAMergedRoundThroughTheMerger : Script ()
+testFetchesAMergedRoundThroughTheMerger = do
+  feed <- setUp
+  merger <- createMerger feed
+  Some second <- queryInterfaceContractId feed.reader $ feed.rounds !! 2
+  Some tenth <- queryInterfaceContractId feed.reader $ feed.rounds !! 10
+  merged <- submit feed.operator $ merge feed.latest merger feed.rounds
+  let fetchRound roundNumber = exerciseCmd merged RoundMerger_Fetch with
+        actor = feed.reader, signatories = [feed.operator, feed.auditor]
+        roundNumber
+  -- Round 2 is in block 1 to 3 under tree 1 to 9, round 10 waits for its
+  -- block, and round 11 is a kept round the merger never took.
+  fromTree <- submit feed.reader $ fetchRound 2
+  pending <- submit feed.reader $ fetchRound 10
+  (fromTree, pending) === (second, tenth)
+  submitMustFail feed.reader $ fetchRound 11
+
+-- A party that does not observe the merger takes a merged round's view with
+-- the merger, its registry and the meta-rounds on the way disclosed, and not
+-- with the merger alone.
+testFetchesAMergedRoundThroughADisclosedMerger : Script ()
+testFetchesAMergedRoundThroughADisclosedMerger = do
+  feed <- setUp
+  merger <- createMerger feed
+  Some second <- queryInterfaceContractId feed.reader $ feed.rounds !! 2
+  merged <- submit feed.operator $ merge feed.latest merger feed.rounds
+  [(1, 3, block0), (1, 9, top), _, _] <- metaRoundsOf feed
+  Some ref <- registryOf feed merged
+  Some mergerDisclosure <- queryDisclosure feed.reader merged
+  Some registryDisclosure <- queryDisclosure feed.reader ref.registry
+  Some topDisclosure <- queryDisclosure feed.reader top
+  Some blockDisclosure <- queryDisclosure feed.reader block0
+  client <- allocateParty "Client"
+  let fetchAsClient = exerciseCmd merged RoundMerger_Fetch with
+        actor = client, signatories = [feed.operator, feed.auditor]
+        roundNumber = 2
+  submitMustFail (actAs client <> disclose mergerDisclosure) fetchAsClient
+  fetched <- submit (actAs client <> disclose mergerDisclosure
+    <> disclose registryDisclosure <> disclose topDisclosure
+    <> disclose blockDisclosure) fetchAsClient
+  fetched === second
+
+-- Who merges ----------------------------------------------------------------
+
+testOnlyTheOperatorMerges : Script ()
+testOnlyTheOperatorMerges = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- The reader observes the merger and the rounds, but a merge is the
+  -- operator's choice alone.
+  submitMustFail feed.reader $ merge feed.latest merger feed.rounds
+  remaining <- activeRounds feed
+  remaining === [0 .. publishedRounds]
+
+testTheOperatorAloneWritesNoMergerState : Script ()
+testTheOperatorAloneWritesNoMergerState = do
+  feed <- setUp
+  merger <- createMerger feed
+  Some state <- queryContractId feed.operator merger
+  entries <- entriesOf feed $ block feed 0
+  let forged = map (\entry -> entry with hash = "forged") entries
+  -- The auditor co-signs the merger, its meta-rounds and their registry: the
+  -- operator alone creates none of them and replaces no merger.
+  submitMustFail feed.operator $ createCmd state
+  submitMustFail feed.operator $ createCmd MetaRound with
+    operator = feed.operator, auditors = [feed.auditor], readers = [feed.reader]
+    definition = feed.definition, fromRound = 1, toRound = blockSize
+    lastTimestamp = (last forged).timestamp, content = Rounds forged
+  submitMustFail feed.operator $ createCmd MetaRoundRegistry with
+    operator = feed.operator, auditors = [feed.auditor], readers = [feed.reader]
+    definition = feed.definition, metaRounds = M.empty
+  submitMustFail feed.operator $ exerciseCmd merger RoundMerger_Replace with
+    pendingRounds = M.fromList $ zip [1 .. blockSize] forged
+    metaRoundRegistry = None
+
+testTheOperatorAloneArchivesNoMetaRound : Script ()
+testTheOperatorAloneArchivesNoMetaRound = do
+  feed <- setUp
+  merger <- createMerger feed
+  merged <- submit feed.operator $ merge feed.latest merger $ block feed 0
+  [(_, _, metaRound)] <- metaRoundsOf feed
+  Some ref <- registryOf feed merged
+  -- The auditor co-signs the meta-round and the registry, and a merge
+  -- carries its authority: outside one the operator archives neither.
+  submitMustFail feed.operator $ exerciseCmd metaRound MetaRound_Archive
+  submitMustFail feed.operator $
+    exerciseCmd ref.registry MetaRoundRegistry_Release
+  nodes <- metaRoundsOf feed
+  nodes === [(1, 3, metaRound)]
+  state <- stateOf feed merged
+  state === ([], M.fromList [((1, 3), metaRound)])
+
+testRejectsARoundOnlyTheOperatorSigned : Script ()
+testRejectsARoundOnlyTheOperatorSigned = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- The operator's own round template shows round 1 with a forged
+  -- commitment. The auditor did not sign it, so it makes no entry.
+  Some first <- queryInterfaceContractId feed.operator $ feed.rounds !! 1
+  forged <- submit feed.operator $ createCmd ForeignRound with
+    owner = feed.operator, observers = []
+    shown = first with dataHash = "forged"
+  submitMustFail feed.operator $
+    merge feed.latest merger [toInterfaceContractId forged]
+  state <- stateOf feed merger
+  state === ([], M.empty)
+
+testRejectsAnotherDefinitionsLatest : Script ()
+testRejectsAnotherDefinitionsLatest = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- A round of the second definition says nothing of this one's rounds.
+  submitMustFail feed.operator $ merge feed.otherRound merger feed.rounds
+  remaining <- activeRounds feed
+  remaining === [0 .. publishedRounds]
+
+testRejectsAnotherDefinitionsRound : Script ()
+testRejectsAnotherDefinitionsRound = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- A round of the second definition among the first one's fails the whole
+  -- merge, the rounds it would take included.
+  submitMustFail feed.operator $
+    merge feed.latest merger $ feed.otherRound :: feed.rounds
+  remaining <- activeRounds feed
+  remaining === [0 .. publishedRounds]
+
+testRejectsAForeignRound : Script ()
+testRejectsAForeignRound = do
+  feed <- setUp
+  merger <- createMerger feed
+  -- Another package's round template shown to the operator may show any
+  -- view: this one copies round 1 with a forged commitment, which would
+  -- stand in a meta-round the auditor signs. The merger goes by who signed
+  -- the round.
+  Some first <- queryInterfaceContractId feed.reader $ feed.rounds !! 1
+  let shown = first with dataHash = "forged"
+  forged <- submit feed.reader $ createCmd ForeignRound with
+    owner = feed.reader, observers = [feed.operator], shown
+  submitMustFail feed.operator $
+    merge feed.latest merger [toInterfaceContractId forged]
+  state <- stateOf feed merger
+  state === ([], M.empty)
+
+-- A round of another package shown to the operator may claim any number:
+-- this one claims round 1000, which would make every round old enough to be
+-- taken. The merger goes by who signed the round it is told is the latest.
+testRejectsAForeignLatestRound : Script ()
+testRejectsAForeignLatestRound = do
+  feed <- setUp
+  merger <- createMerger feed
+  Some real <- queryInterfaceContractId feed.reader feed.latest
+  forged <- submit feed.reader $ createCmd ForeignRound with
+    owner = feed.reader, observers = [feed.operator]
+    shown = real with roundNumber = 1000
+  submitMustFail feed.operator $
+    merge (toInterfaceContractId forged) merger feed.rounds
+  remaining <- activeRounds feed
+  remaining === [0 .. publishedRounds]
+
+-- The operator's own round template may claim any number too. The auditor
+-- did not sign it, so the merger takes nothing.
+testRejectsALatestRoundOnlyTheOperatorSigned : Script ()
+testRejectsALatestRoundOnlyTheOperatorSigned = do
+  feed <- setUp
+  merger <- createMerger feed
+  Some real <- queryInterfaceContractId feed.operator feed.latest
+  forged <- submit feed.operator $ createCmd ForeignRound with
+    owner = feed.operator, observers = [], shown = real with roundNumber = 1000
+  submitMustFail feed.operator $
+    merge (toInterfaceContractId forged) merger feed.rounds
+  remaining <- activeRounds feed
+  remaining === [0 .. publishedRounds]
+
+testRefusesADegenerateMerger : Script ()
+testRefusesADegenerateMerger = do
+  feed <- setUp
+  -- The operator alone creates a merger no auditor signs, so each refusal
+  -- below comes from the one field it changes. A block of one round folds
+  -- nothing, keeping no round would let the latest round go, and with no
+  -- retention every entry is dropped as it is taken.
+  let merger = operatorsMerger feed
+  _ <- submit feed.operator $ createCmd merger
+  submitMustFail feed.operator $ createCmd merger with fanout = 1
+  submitMustFail feed.operator $ createCmd merger with keptRounds = 0
+  submitMustFail feed.operator $ createCmd merger with retention = seconds 0

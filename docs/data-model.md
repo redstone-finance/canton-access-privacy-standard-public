@@ -284,7 +284,7 @@ implementation. The standard fixes the first column only.
 | `Verifier` (consumer's) | the consumer, directly | the consumer | Private; no other party is ever informed of it. |
 | `RoundHead` | `DefinitionProposal_Finalize` (first), `RoundHead_CreateRound` (every later one), `RoundHead_Pause` and `RoundHead_Resume` | the same choices consume the predecessor | Exactly one live head per definition. |
 | `RoundPointer` | `DefinitionProposal_Finalize` (first), `RoundHead_CreateRound` (every later one), `RoundHead_Pause` and `RoundHead_Resume` | the same choices archive the predecessor | Exactly one live pointer per definition, its `isPaused` the head's. |
-| `Round` | `DefinitionProposal_Finalize` (genesis), `RoundHead_CreateRound` | `Round_Archive` by the operator | Should outlive every capsule of its number; when it goes is the round archiver's rule. |
+| `Round` | `DefinitionProposal_Finalize` (genesis), `RoundHead_CreateRound` | `Round_Archive` by the operator | Should outlive every capsule of its number; when it goes is the round archiver's rule, or that of its alternative in [round-compaction.md](round-compaction.md). |
 | `License` (root) | the operator, directly | `License_Revoke` by the licensor or the operator | A new root license may be attached at any round. |
 | `License` (sublicense) | `License_CreateSublicense` on the parent | `License_Revoke` | Refers to its licensor by party, so it survives the parent's retirement. |
 | `LicenseDelegate` | its signatory, directly; `LicenseDelegate_Subdelegate` for a sublicense | its signatories, once no live license names it | Only where an extension is in use, such as `caps-accounting`. |

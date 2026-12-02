@@ -84,7 +84,11 @@ actor = "<actor>"
 -- pointer informs its signatories and no reader. A pause or a resume
 -- informs the head's stakeholders, and the readers of the round pointer's
 -- replacement alone. Retiring a capsule informs its stakeholders, the
--- clients of a distributed one among them.
+-- clients of a distributed one among them. Merging rounds informs the
+-- operator and the auditors; the readers, who observe the merger, learn of
+-- the rounds it retires and of what it creates and archives, never of what
+-- it fetches; fetching a round from a meta-round or from the merger informs
+-- their signatories and no reader.
 rules : [Rule]
 rules =
   [ Rule publication "*" ["Operator", "Auditor", "Publisher", "Stranger", "Licensee"]
@@ -133,6 +137,16 @@ rules =
   , Rule "exercise Round_Archive" "*" $ "Operator" :: "Auditor" :: readers
   , Rule "exercise RoundArchiver_Archive" "*" ["Operator", "Auditor"]
   , Rule "exercise RoundArchiver_Archive" "exercise Round_Archive" ["Reader"]
+  , Rule "exercise RoundMerger_Merge" "*" ["Operator", "Auditor"]
+  , Rule "exercise RoundMerger_Merge" "exercise Round_Archive" ["Reader"]
+  , Rule "exercise RoundMerger_Merge" "create MetaRound" ["Reader"]
+  , Rule "exercise RoundMerger_Merge" "create MetaRoundRegistry" ["Reader"]
+  , Rule "exercise RoundMerger_Merge" "exercise MetaRound_Archive" ["Reader"]
+  , Rule "exercise RoundMerger_Merge" "exercise MetaRoundRegistry_Release" ["Reader"]
+  , Rule "exercise RoundMerger_Merge" "exercise RoundMerger_Replace" ["Reader"]
+  , Rule "exercise RoundMerger_Merge" "create RoundMerger" ["Reader"]
+  , Rule "exercise MetaRound_Fetch" "*" [actor, "Operator", "Auditor"]
+  , Rule "exercise RoundMerger_Fetch" "*" [actor, "Operator", "Auditor"]
   , Rule "exercise CapsuleArchiver_Archive" "*" [actor, "Operator", "Licensee"]
   , Rule "exercise CapsuleArchiver_Archive" "exercise Archive Capsule" ["Auditor", "Client", "Consumer"]
   ]

@@ -47,8 +47,9 @@ template RoundHead
     operator : Party
     auditors : [Party]
       -- ^ Co-signatories. Their authority flows into every successor head
-      -- through this choice, so they act only at bootstrap; the operator
-      -- alone cannot archive the head or mint a parallel chain.
+      -- through this choice, so they act only at bootstrap; with at least
+      -- one auditor the operator alone cannot archive the head or mint a
+      -- parallel chain.
     readers : [Party]
       -- ^ The observers of every round. They do not observe the head.
     observers : [Party]

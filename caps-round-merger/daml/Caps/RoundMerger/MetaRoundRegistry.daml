@@ -1,0 +1,31 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | The meta-rounds a `RoundMerger` holds, kept apart from the merger, so
+-- that a merge releases and replaces them only when a block merges or one of
+-- them goes.
+module Caps.RoundMerger.MetaRoundRegistry where
+
+import qualified Caps.Api.CoreV1 as Api
+import Caps.RoundMerger.HeldMetaRound
+
+-- | One merger's held meta-rounds, signed and observed as the merger is.
+template MetaRoundRegistry
+  with
+    operator : Party
+    auditors : [Party]
+    readers : [Party]
+    definition : ContractId Api.DataDefinition
+    metaRounds : HeldMetaRounds
+      -- ^ By the first and last round they cover, the meta-rounds not yet in
+      -- one a level up.
+  where
+    signatory operator, auditors
+    observer readers
+
+    -- | Archive the registry and return the meta-rounds it held; exercised by
+    -- a merge that changes them.
+    choice MetaRoundRegistry_Release : HeldMetaRounds
+      controller operator, auditors
+      do
+        pure metaRounds

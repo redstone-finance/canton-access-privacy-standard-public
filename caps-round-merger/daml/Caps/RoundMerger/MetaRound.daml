@@ -1,0 +1,77 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | A node of the round tree a `RoundMerger` builds over the rounds, level 0.
+-- A level 1 meta-round holds N merged rounds; a level L meta-round refers to
+-- the N meta-rounds of level L - 1 it was made of. Either covers the
+-- consecutive rounds `fromRound` to `toRound`, N^L of them.
+module Caps.RoundMerger.MetaRound where
+
+import DA.List ((!!), dedupSort)
+
+import qualified Caps.Api.CoreV1 as Api
+import Caps.RoundMerger.RoundEntry
+
+template MetaRound
+  with
+    operator : Party
+    auditors : [Party]
+    readers : [Party]
+    definition : ContractId Api.DataDefinition
+    fromRound : Int
+      -- ^ The first round covered.
+    toRound : Int
+      -- ^ The last round covered.
+    lastTimestamp : Time
+      -- ^ The fixing time of the last round covered.
+    content : MetaRoundContent
+  where
+    signatory operator, auditors
+    observer readers
+
+    -- | Archive the meta-round; exercised by a merge for a meta-round past
+    -- the retention and for every meta-round below it.
+    choice MetaRound_Archive : ()
+      controller operator, auditors
+      do
+        pure ()
+
+    -- | Return the view of round `roundNumber`, one of the merged rounds of a
+    -- level 1 meta-round, to a caller that names the meta-round's
+    -- signatories, as `Api.Round_Fetch` returns a round's.
+    nonconsuming choice MetaRound_Fetch : Api.RoundView
+      with
+        actor : Party
+          -- ^ The party fetching the round; sole controller.
+        signatories : [Party]
+          -- ^ The parties that sign the feed's rounds.
+        roundNumber : Int
+      controller actor
+      do
+        assertMsg "meta-round is not signed by the named signatories" $
+          dedupSort (signatory this) == dedupSort signatories
+        case content of
+          Rounds entries | covers roundNumber (fromRound, toRound) ->
+            pure $ entryView definition roundNumber $
+              entries !! (roundNumber - fromRound)
+          _ -> abort "meta-round holds no entry of the round"
+
+-- | What a meta-round holds. It refers to its own template, so it lives in
+-- the template's module.
+data MetaRoundContent
+  = Rounds [RoundEntry]
+    -- ^ Level 1: the merged rounds, oldest first.
+  | MetaRounds [ContractId MetaRound]
+    -- ^ Above: the meta-rounds one level down, oldest first.
+  deriving (Eq, Show, Serializable)
+
+-- | Whether the rounds `fromRound` to `toRound` cover round `roundNumber`.
+covers : Int -> (Int, Int) -> Bool
+covers roundNumber (fromRound, toRound) =
+  fromRound <= roundNumber && roundNumber <= toRound
+
+-- | The view of round `roundNumber` of `definition`, as `entry` keeps it.
+entryView : ContractId Api.DataDefinition -> Int -> RoundEntry -> Api.RoundView
+entryView definition roundNumber entry = Api.RoundView with
+  definition, roundNumber, timestamp = entry.timestamp
+  dataHash = entry.hash, attestation = entry.attestation

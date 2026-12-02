@@ -7,23 +7,13 @@ requirements; this document is the field-level reference.
 
 ## Contracts and references
 
-```
-DataDefinition ◄──────────────────────────────────────────────┐
-  dataId, verifier ──► Verifier (canonical instance)          │
-        ▲                                                     │
-        │ definition                                          │ definition
-  RoundHead ──round──► Round (latest)                         │
-  (consumed on every   roundNumber, timestamp, dataHash       │
-   CreateRound)              ▲                                │
-                             │ by roundNumber, not by id      │
-  License ◄──content.license── Capsule ─────────────────────┘
-  owner, licensees             roundNumber
-     ▲                         content: dataPoint, payload, license
-     │ licensor (party)        observers: the audience
-  License (sublicense)
-```
+![The contracts of one data set and how they refer to each other: the
+definition names the canonical verifier, the round head its round pointer,
+the pointer the latest round; a capsule names its license by contract id
+and its round by number, a sublicense its licensor by
+party](images/data-model.svg)
 
-Every arrow is a `ContractId` field, except the two marked otherwise: a
+Every solid arrow is a `ContractId` field. The two dashed ones are not: a
 capsule names its round by number, and a sublicense names its licensor by
 party. Both are deliberate. A round is replaced by nothing and referenced by
 every capsule of its number, so a number is the stable name; a licensor's
@@ -36,7 +26,7 @@ below it.
 |---|---|---|
 | A data set | the `DataDefinition` contract id | `dataId` is a label and may repeat; the contract id is what a consumer pins and what every other contract carries. |
 | The verification rules | the canonical `Verifier` contract id in the definition's view | It names a template and its parameters. A consumer reads the contract, creates an instance of its own from the same template with the same fields, and verifies against that. |
-| A fixing | `(definition, roundNumber)` | Unique because the head is consumed on every round. No capsule references the `Round` contract id; the head points at the latest round. |
+| A fixing | `(definition, roundNumber)` | Unique because the head is consumed on every round. No capsule references the `Round` contract id; the round pointer points at the latest round. |
 | A license | its contract id | `content.license` of a capsule is the license contract `License_Distribute` was exercised on. For a license replaced on every distribution it is the contract that distribution spent, the issued one only for the first. |
 | A capsule | its contract id | Referenced by nothing in the core interfaces except, optionally, `LicenseDelegate_OnDistribute`. An extension may record it, as the accounting extension's marker does. |
 | A distributor | a `Party` | `dataPoint.distributor`, which is also the capsule's signatory, and `LicenseView.owner`. |
@@ -78,7 +68,7 @@ What `RoundHead_CreateRound` returns.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `head` | `ContractId RoundHead` | The successor of the consumed head, pointing at `round`. The next publication exercises this one. |
+| `head` | `ContractId RoundHead` | The successor of the consumed head, its round pointer at `round`. The next publication exercises this one. |
 | `round` | `ContractId Round` | The new round. |
 | `capsule` | `ContractId Capsule` | The root capsule for the new round. |
 
@@ -115,9 +105,18 @@ template, known to whoever creates an instance.
 | Field | Type | Meaning |
 |---|---|---|
 | `definition` | `ContractId DataDefinition` | The data set. |
-| `round` | `ContractId Round` | The latest round; the genesis round right after bootstrap. A pointer, not a dependency: it may have been retired. |
+| `roundPointer` | `ContractId RoundPointer` | The pointer at the latest round, which the readers observe in place of the head. |
 | `roundNumber` | `Int` | The latest round's number, for whoever counts rounds without fetching one. |
 | `isPaused` | `Bool` | True while publication is suspended. |
+
+**`RoundPointerView`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `definition` | `ContractId DataDefinition` | The data set. |
+| `round` | `ContractId Round` | The latest round; the genesis round right after bootstrap. A pointer, not a dependency: it may have been retired. |
+| `roundNumber` | `Int` | The latest round's number. |
+| `isPaused` | `Bool` | True while publication is suspended, as on the head. |
 
 **`RoundView`**
 
@@ -164,6 +163,8 @@ template, known to whoever creates an instance.
 | `Round_Archive` | `actor` | `Party` | The party retiring the round; sole controller. The authority to archive flows from the round. |
 | `Round_Fetch` | `actor` | `Party` | The party taking the round's view inside a transaction; sole controller. Any party that can see the round, by observation or by disclosure. |
 | | `signatories` | `[Party]` | The parties that sign the feed's rounds, in the reference implementation those of the definition. The choice fails unless they are exactly the round's signatories. |
+| `RoundPointer_Fetch` | `actor` | `Party` | The party taking the pointer's view inside a transaction; sole controller. Any party that can see the pointer, by observation or by disclosure. |
+| | `signatories` | `[Party]` | The parties that sign the feed's rounds. The choice fails unless they are exactly the pointer's signatories. |
 | `License_Distribute` | `source` | `CapsuleSource` | The capsule being redistributed. |
 | | `clients` | `[Party]` | Observers of the new capsule. They see each other. |
 | `License_CreateSublicense` | `actor` | `Party` | Owner of the new license; sole controller; must be one of the license's `licensees`. |
@@ -282,6 +283,7 @@ implementation. The standard fixes the first column only.
 | `Verifier` (canonical) | the operator, directly, before the proposal | the operator | Replacing it means a new definition. |
 | `Verifier` (consumer's) | the consumer, directly | the consumer | Private; no other party is ever informed of it. |
 | `RoundHead` | `DefinitionProposal_Finalize` (first), `RoundHead_CreateRound` (every later one), `RoundHead_Pause` and `RoundHead_Resume` | the same choices consume the predecessor | Exactly one live head per definition. |
+| `RoundPointer` | `DefinitionProposal_Finalize` (first), `RoundHead_CreateRound` (every later one), `RoundHead_Pause` and `RoundHead_Resume` | the same choices archive the predecessor | Exactly one live pointer per definition, its `isPaused` the head's. |
 | `Round` | `DefinitionProposal_Finalize` (genesis), `RoundHead_CreateRound` | `Round_Archive` by the operator | Should outlive every capsule of its number; when it goes is the round archiver's rule. |
 | `License` (root) | the operator, directly | `License_Revoke` by the licensor or the operator | A new root license may be attached at any round. |
 | `License` (sublicense) | `License_CreateSublicense` on the parent | `License_Revoke` | Refers to its licensor by party, so it survives the parent's retirement. |
@@ -296,20 +298,20 @@ archives, for any actor that sees it, the distributor's capsules at least
 `keepPeriod` has passed since their fixing time. `RoundArchiver` (package
 `caps-round-archiver`) is the operator's archiver for one definition and
 applies the same rule to the rounds, for the operator alone, counted from
-the head's latest
-round and the genesis round aside. With the same `keptRounds` and
-`keepPeriod`, a round goes no sooner than the capsules of its number of a
-distributor whose newest capsule is of the head's latest round; the
-capsules of one that has fallen behind the head outlive their rounds.
+the round the operator names as the latest and the genesis round aside.
+With the same `keptRounds` and `keepPeriod`, a round goes no sooner than
+the capsules of its number of a distributor whose newest capsule is of that
+round; the capsules of one that has fallen behind outlive their rounds.
 
 ## Visibility
 
 Who is a signatory and who an observer of each contract in the reference
-implementation, which is what decides who is informed of what. The
-standard fixes the signatory of `Capsule` (the distributor) and the owner
-as signatory of `License`; the rest is `caps-core`'s choice. The table
-covers `caps-core`; the templates of the extensions are described with
-them, in [accounting.md](accounting.md) and [licensing.md](licensing.md).
+implementation, which is what decides who is informed of what. The standard
+fixes the signatory of `Capsule` (the distributor), the owner as signatory
+of `License` and the round pointer's signatories as those of the rounds;
+the rest is `caps-core`'s choice. The table covers `caps-core`; the
+templates of the extensions are described with them, in
+[accounting.md](accounting.md) and [licensing.md](licensing.md).
 
 | Contract | Signatories | Observers |
 |---|---|---|
@@ -317,6 +319,7 @@ them, in [accounting.md](accounting.md) and [licensing.md](licensing.md).
 | `DataDefinition` | operator, auditors | readers |
 | `Verifier` (canonical) | operator | readers and the publishers that publish by observation, as the template's `observers` |
 | `RoundHead` | operator, auditors | the head's observers, checked on every publication to be within the root capsule's audience |
+| `RoundPointer` | operator, auditors | readers |
 | `Round` | operator, auditors | readers |
 | `License` | owner | operator, licensor, licensees |
 | `Capsule` (root) | operator | root license's licensees, auditors |
@@ -332,22 +335,26 @@ What follows for the roles:
 - **The operator** signs or observes everything on the publication path and
   every license. It is a stakeholder of no distributed capsule and of no
   consumer's verifier, which is the standard's privacy claim.
-- **An auditor** co-signs the definition, the head and every round, so
-  the operator cannot archive the definition or the head, fork the chain or
-  mint a round alone, and retires a round only through `Round_Archive`;
-  observes every root capsule, so it can audit what was published;
-  sees no distributed capsule, and no license but the root license, whose
-  fetch it witnesses in every publication.
-- **A reader** sees the definition, the canonical verifier and the rounds:
-  everything needed to verify a capsule, nothing of distribution. It does
-  not observe the head: the head is consumed by every publication, and an
-  observer of a consumed contract witnesses everything the exercise
-  creates, the root capsule included. By default the reader is the readers
-  party, and consumers read as it.
+- **An auditor** co-signs the definition, the head, the round pointer and
+  every round, so the operator cannot archive the definition or the head,
+  fork the chain or mint a round alone, and retires a round only through
+  `Round_Archive`; observes every root capsule, so it can audit what was
+  published; sees no distributed capsule, and no license but the root
+  license, whose fetch it witnesses in every publication.
+- **A reader** sees the definition, the canonical verifier, the rounds and
+  the round pointer: everything needed to verify a capsule and to tell
+  which round is the latest and whether publication is suspended, nothing
+  of distribution. It does not observe the head: the head is consumed by
+  every publication, and an observer of a consumed contract witnesses
+  everything the exercise creates, the root capsule included; the pointer
+  is archived and created anew inside the head's choice, and its archival
+  has nothing beneath it, so its observers witness that replacement alone.
+  By default the reader is the readers party, and consumers read as it.
 - **A licensee** of the root license observes the root license and every
   root capsule, and, where the operator names it among the head's
-  observers, the head, which it needs to publish; to verify it reads the
-  rounds as any consumer does, as the readers party.
+  observers, the head, which it needs to publish together with the round
+  pointer, disclosed to it unless it is a reader itself; to verify it reads
+  the rounds as any consumer does, as the readers party.
 - **A client** sees the capsules distributed to it and its co-recipients on
   each, and reads the rounds as the readers party to verify.
 
@@ -376,11 +383,15 @@ extensions' checks are listed in [accounting.md](accounting.md) and
   `DefinitionProposal_Cancel`: the operator, with the acceptors' authority
   from the contract.
 - `RoundHead_Pause`, `RoundHead_Resume`: the actor is an auditor.
-- `Round_Fetch`, in the interface package itself: the parties the caller
-  names are exactly the round's signatories.
-- `Round_Archive`: the actor is the operator. Nothing on the ledger depends
-  on a round's existence, the latest and the genesis round included; what
-  stays is the archiver's rule.
+- `RoundPointer`: no choice replaces it. Archiving it and creating one take
+  its signatories together, here the operator and every auditor, so nobody
+  replaces it outside a choice on the head.
+- `Round_Fetch` and `RoundPointer_Fetch`, in the interface package itself:
+  the parties the caller names are exactly the signatories of the round or
+  of the pointer.
+- `Round_Archive`: the actor is the operator. No publication depends on a
+  round's existence, the latest and the genesis round included; what stays
+  is the archiver's rule.
 - The two shipped verifier templates: a positive signer threshold not
   above the number of signers; the RedStone verifier also a non-empty feed
   list. The test fixture's verifier enforces nothing.

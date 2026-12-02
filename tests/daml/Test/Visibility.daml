@@ -22,7 +22,7 @@ import Daml.Script
 -- | One transaction node of one test.
 data Node = Node with
     test : Text
-      -- ^ The test module and test name, `CoreTest:setup`.
+      -- ^ The test module and test name, `CoreTest:setUp`.
     tx : Int
     node : Text
       -- ^ The node id, `#tx:index`.
@@ -64,7 +64,7 @@ distribution = "exercise License_Distribute"
 
 -- | The parties the tests make readers of a definition.
 readers : [Text]
-readers = ["Reader", "Publisher", "Licensee"]
+readers = ["Reader", "Publisher"]
 
 -- | Stands in a rule for whoever acts at the root of the transaction, in
 -- place of a role: the owner of the license in a distribution, at any level
@@ -75,38 +75,43 @@ actor = "<actor>"
 -- | Section 4 of the CIP as roles. A publication carries the price in the
 -- verifier checks and the root capsule, which only the operator, the
 -- auditors, the publisher and the root licensees may see; readers learn of
--- the round and the head. A distribution informs the owner, who acts, and
--- the new capsule's clients, the accountants of its marker and the source
--- capsule's distributor of a fetch by id only, so a licensee up the chain
--- learns of no distribution a sublicensee makes by view; a prepaid license
--- is spent out of the operator's view. A consumer's own checks inform the
--- consumer alone; fetching a round informs its signatories and no reader.
--- Retiring a capsule informs its stakeholders, the clients of a distributed
--- one among them.
+-- the round and the round pointer's replacement. A distribution informs the
+-- owner, who acts, and the new capsule's clients, the accountants of its
+-- marker and the source capsule's distributor of a fetch by id only, so a
+-- licensee up the chain learns of no distribution a sublicensee makes by
+-- view; a prepaid license is spent out of the operator's view. A consumer's
+-- own checks inform the consumer alone; fetching a round or the round
+-- pointer informs its signatories and no reader. A pause or a resume
+-- informs the head's stakeholders, and the readers of the round pointer's
+-- replacement alone. Retiring a capsule informs its stakeholders, the
+-- clients of a distributed one among them.
 rules : [Rule]
 rules =
   [ Rule publication "*" ["Operator", "Auditor", "Publisher", "Stranger", "Licensee"]
-  , Rule publication "create Round" readers
-  , Rule publication "create RoundHead" readers
-  , Rule publication "fetch License" readers
-  , Rule publication "fetch OpenLicense" readers
+  , Rule publication "create Round" ["Reader"]
+  , Rule publication "exercise Archive RoundPointer" ["Reader"]
+  , Rule publication "create RoundPointer" ["Reader"]
   , Rule sublicense "*" ["Operator", "Licensee", "Client", "Consumer"]
   , Rule sublicense "create AccountingDelegate" ["Accountant"]
   , Rule distribution "*" [actor, "Client", "Consumer"]
   , Rule distribution "create Capsule" ["Accountant"]
   , Rule distribution "create DistributionMarker" ["Accountant"]
   , Rule distribution "fetch Capsule" ["Operator", "Licensee"]
-  , Rule "exercise PublishedDataPoint_Fetch" "*" ["Licensee", "Client", "Consumer"]
-  , Rule "exercise Verifier_Verify" "*" ["Client", "Consumer"]
-  , Rule "exercise Verifier_VerifyRound" "*" ["Client", "Consumer"]
-  , Rule "exercise Verifier_VerifyFreshness" "*" ["Client", "Consumer"]
-  , Rule "exercise Settlement_Settle" "*" ["Client", "Consumer"]
-  , Rule "exercise Settlement_SettleOnRound" "*" ["Client", "Consumer"]
+  , Rule "exercise PublishedDataPoint_Fetch" "*" ["Licensee", "Client"]
+  , Rule "exercise Verifier_Verify" "*" ["Client"]
+  , Rule "exercise Verifier_VerifyRound" "*" ["Client"]
+  , Rule "exercise Verifier_VerifyFreshness" "*" ["Client"]
+  , Rule "exercise Settlement_Settle" "*" ["Client"]
+  , Rule "exercise Settlement_SettleOnRound" "*" ["Client"]
   , Rule "exercise Settlement_SettleOnRound" "exercise Round_Fetch" ["Operator", "Auditor"]
-  , Rule "exercise Settlement_SettleWithPrevious" "*" ["Client", "Consumer"]
-  , Rule "exercise Settlement_SettleOnRounds" "*" ["Client", "Consumer"]
+  , Rule "exercise Settlement_SettleWithPrevious" "*" ["Client"]
+  , Rule "exercise Settlement_SettleOnRounds" "*" ["Client"]
   , Rule "exercise Settlement_SettleOnRounds" "exercise Round_Fetch" ["Operator", "Auditor"]
+  , Rule "exercise Settlement_SettleOnLatestRound" "*" ["Client"]
+  , Rule "exercise Settlement_SettleOnLatestRound" "exercise RoundPointer_Fetch" ["Operator", "Auditor"]
+  , Rule "exercise Settlement_SettleOnLatestRound" "exercise Round_Fetch" ["Operator", "Auditor"]
   , Rule "exercise Round_Fetch" "*" [actor, "Operator", "Auditor"]
+  , Rule "exercise RoundPointer_Fetch" "*" [actor, "Operator", "Auditor"]
   , Rule "exercise License_Revoke" "*" ["Operator", "Licensee", "Client"]
   , Rule "exercise OpenLicense_Revoke" "*" ["Operator", "Licensee", "Consumer"]
   , Rule "exercise LicenseGrant_Revoke" "*" ["Operator", "Licensee", "Consumer"]
@@ -117,14 +122,19 @@ rules =
   , Rule "exercise DefinitionProposal_Finalize" "*" ["Operator", "Auditor"]
   , Rule "exercise DefinitionProposal_Finalize" "create DataDefinition" readers
   , Rule "exercise DefinitionProposal_Finalize" "create Round" readers
-  , Rule "exercise DefinitionProposal_Finalize" "create RoundHead" readers
-  , Rule "exercise RoundHead_Pause" "*" ("Operator" :: "Auditor" :: readers)
-  , Rule "exercise RoundHead_Resume" "*" ("Operator" :: "Auditor" :: readers)
-  , Rule "exercise Round_Archive" "*" ("Operator" :: "Auditor" :: readers)
+  , Rule "exercise DefinitionProposal_Finalize" "create RoundPointer" readers
+  , Rule "exercise DefinitionProposal_Finalize" "create RoundHead" $ "Licensee" :: readers
+  , Rule "exercise RoundHead_Pause" "*" ["Operator", "Auditor", "Publisher", "Licensee"]
+  , Rule "exercise RoundHead_Pause" "exercise Archive RoundPointer" ["Reader"]
+  , Rule "exercise RoundHead_Pause" "create RoundPointer" ["Reader"]
+  , Rule "exercise RoundHead_Resume" "*" ["Operator", "Auditor", "Publisher", "Licensee"]
+  , Rule "exercise RoundHead_Resume" "exercise Archive RoundPointer" ["Reader"]
+  , Rule "exercise RoundHead_Resume" "create RoundPointer" ["Reader"]
+  , Rule "exercise Round_Archive" "*" $ "Operator" :: "Auditor" :: readers
   , Rule "exercise RoundArchiver_Archive" "*" ["Operator", "Auditor"]
-  , Rule "exercise RoundArchiver_Archive" "exercise Round_Archive" readers
+  , Rule "exercise RoundArchiver_Archive" "exercise Round_Archive" ["Reader"]
   , Rule "exercise CapsuleArchiver_Archive" "*" [actor, "Operator", "Licensee"]
-  , Rule "exercise CapsuleArchiver_Archive" "exercise Archive" ["Auditor", "Client", "Consumer"]
+  , Rule "exercise CapsuleArchiver_Archive" "exercise Archive Capsule" ["Auditor", "Client", "Consumer"]
   ]
 
 -- | Readers observed the head and `RoundHead_CreateRound` consumes it, so
@@ -150,7 +160,8 @@ readersWitnessPublication =
 -- `CapsuleArchiver_Archive` cannot tell from a distributed capsule's.
 rootArchivalToldToAClient : Node -> Bool
 rootArchivalToldToAClient n =
-  n.root == "exercise CapsuleArchiver_Archive" && n.label == "exercise Archive"
+  n.root == "exercise CapsuleArchiver_Archive"
+    && n.label == "exercise Archive Capsule"
     && "Auditor" `elem` n.disclosedTo && "Client" `elem` n.disclosedTo
 
 -- | Leaks the implementation still has. `check` fails once one of them

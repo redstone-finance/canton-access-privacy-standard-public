@@ -47,8 +47,8 @@ a marker.
 A distributor that is a root licensee and sends every round to each of its
 C clients separately therefore gains 1 + 2C contracts per publication; one
 that sends a single capsule to all of them gains 3 whatever their number,
-which is 2C - 2 fewer. Licenses, delegates,
-verifiers and the definition are created once and do not grow; the head is
+which is 2C - 2 fewer. Licenses, delegates, verifiers and the definition
+are created once and do not grow; the head and the round pointer are
 replaced, not added to.
 
 ## Per year, per feed

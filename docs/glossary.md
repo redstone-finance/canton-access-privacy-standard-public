@@ -20,10 +20,11 @@ producer's, not a publisher's. A key attests the rounds of one definition
 only.
 
 **Auditor.** In the reference implementation, a party that co-signs the
-data definition, the round head and every round, so that the operator
-cannot archive the definition or the head, fork the chain or mint a round
-alone, and retires a round only through `Round_Archive`; and that may
-pause publication. Not named by the interfaces.
+data definition, the round head, the round pointer and every round, so
+that the operator cannot archive the definition or the head, fork the
+chain or mint a round alone, and retires a round only through
+`Round_Archive`; and that may pause publication. Not named by the
+interfaces.
 
 **Authenticity.** The property that a capsule's content is what the
 oracle's nodes signed and aggregates to what the data point claims.
@@ -152,7 +153,7 @@ its parent's retirement.
 
 **Operator.** The publishing party: owner of the root license, distributor
 of every root capsule, and in the reference implementation a signatory of
-the definition, the head and the rounds.
+the definition, the head, the round pointer and the rounds.
 
 **Payload.** The signed oracle data a data point was computed from, in the
 oracle's own encoding as an `AnyValue`, opaque to the standard, decoded by
@@ -180,8 +181,8 @@ with observation permission and from which consumers read the rounds; run
 by the operator or a party it designates, never by a consumer.
 
 **Reader.** A party entitled to see that a round exists and to check
-capsules against it: an observer of the rounds and the definition. By
-default the readers party.
+capsules against it: an observer of the rounds, the round pointer and the
+definition. By default the readers party.
 
 **Readers party.** The one party a deployment names by default as the
 reader of a definition: a public party in the operator's namespace,
@@ -201,6 +202,12 @@ never by contract id.
 one live contract per definition, consumed on every publication, which is
 what makes round numbers unique.
 
+**Round pointer.** What the readers see of the round head: the latest
+round, its number and whether publication is suspended, in one live
+contract per definition that every publication, pause and resume replaces.
+A reader reads it; a transaction that must rest on the latest round takes
+it through `RoundPointer_Fetch`.
+
 **Self-report.** What an open distribution marker is: signed by the
 distributor alone, with no field checked by another party at creation.
 
@@ -211,7 +218,7 @@ guides, also a transaction in which parties settle on a capsule's data.
 **Smart-contract upgrade (SCU).** Daml's in-place upgrade of a package.
 Available to implementation packages, never to a package that defines an
 interface, which is why the interface package holds no logic beyond the
-check of signatories in `Round_Fetch`.
+check of signatories in `Round_Fetch` and `RoundPointer_Fetch`.
 
 **Stakeholder.** A signatory or observer of a contract. Stakeholders see
 the contract and are informed of its creation and archival.

@@ -12,9 +12,11 @@ template ForeignRound
   with
     owner : Party
       -- ^ The signatory, whatever the view claims.
+    observers : [Party]
     shown : Api.RoundView
   where
     signatory owner
+    observer observers
 
     interface instance Api.Round for ForeignRound where
       view = shown

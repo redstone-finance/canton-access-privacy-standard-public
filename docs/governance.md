@@ -27,7 +27,7 @@ Two facts bound what any design can achieve:
   concurrent `RoundHead_CreateRound` on the same head are a double spend;
   one passes. This is what makes round numbers unique along one chain.
 - **Only a co-signature prevents a fresh head.** A party that signs the
-  head alone can create a new head, pointing at any round, outside any
+  head alone can create a new head, at any round number, outside any
   choice. The ledger excludes a fork only if the head needs a signature the
   forking party does not hold.
 
@@ -42,7 +42,8 @@ Canton's topology (variant E).
 | Contract | Signatories | Observers | Note |
 |---|---|---|---|
 | `DataDefinition` | operator, auditors | readers | Created once through `DefinitionProposal`: the operator proposes, each auditor accepts, the operator finalizes. Never touched by a publication. |
-| `RoundHead` | operator, auditors | the head's observers, within the root capsule's audience | One live contract per definition. Beyond the view's `definition`, `round`, `roundNumber` and `isPaused`: the latest round's fixing time, the parties, the canonical `verifier`, and `publishers` (`None` admits anyone, `Some []` the operator only). Its observers witness every publication in full, root capsule included, so a publication fails while one of them is outside the root capsule's audience; the readers observe the rounds alone. |
+| `RoundHead` | operator, auditors | the head's observers, within the root capsule's audience | One live contract per definition. Beyond the view's `definition`, `roundPointer`, `roundNumber` and `isPaused`: the latest round's fixing time, the parties, the canonical `verifier`, and `publishers` (`None` admits anyone, `Some []` the operator only). Its observers witness every publication in full, root capsule included, so a publication fails while one of them is outside the root capsule's audience; the readers observe the rounds and the round pointer. |
+| `RoundPointer` | operator, auditors | readers | One live contract per definition, carrying the latest round, its number and the head's `isPaused`. Archived and created anew in `RoundHead_CreateRound`, `RoundHead_Pause` and `RoundHead_Resume`, so the readers witness that replacement and, in a publication, the new round, and nothing else of the transaction; archiving it and creating one take the operator and every auditor together, so nobody replaces the pointer outside a choice on the head. |
 | `Round` | operator, auditors | readers | Created in `RoundHead_CreateRound` with the fixing time and the verifier's commitment; the auditors' authority comes from the head, so a round cannot be minted or archived outside a choice. |
 | `Capsule` (root) | operator | root license's licensees, auditors | Created in the same transaction as the round. |
 
@@ -51,11 +52,12 @@ Canton's topology (variant E).
 An admitted publisher exercises `RoundHead_CreateRound`. The transaction
 fetches the root license (through its interface), exercises `Verifier_Verify`,
 `Verifier_VerifyFreshness` and `Verifier_VerifyRound` on the canonical
-verifier, and creates the round, the successor head and the root capsule; the
-previous round's number and fixing time come from the head itself, so no round
-is fetched. The publisher must see three contracts: the head, the verifier and
-the root license, by observation or by explicit disclosure. The participants of
-the operator and of every auditor confirm, because they sign the head and the
+verifier, creates the round, replaces the round pointer and creates the
+successor head and the root capsule; the previous round's number and fixing
+time come from the head itself, so no round is fetched. The publisher must see
+four contracts: the head, the round pointer, the verifier and the root license,
+by observation or by explicit disclosure. The participants of the operator and
+of every auditor confirm, because they sign the head, the pointer and the
 round.
 
 ### Pause
@@ -63,7 +65,9 @@ round.
 `RoundHead_Pause` and `RoundHead_Resume`: the controller is any single
 auditor; the operator's authority flows from the head. The head does not
 remember who paused, so any auditor can resume another's pause. The
-operator can neither pause nor resume.
+operator can neither pause nor resume. Both re-create the round pointer in
+the same transaction, so the readers learn that publication is suspended
+or resumed, and not which auditor did it.
 
 ### Properties
 
@@ -73,7 +77,7 @@ operator can neither pause nor resume.
 | Censorship by the operator's inaction | excluded | A publisher needs no action from the operator; the operator's participant only validates. |
 | Selective censorship by taking a node down | possible | The operator can switch its participant off for an inconvenient round. It is visible (a gap, timeouts), and another publisher can add the missed round after the node returns, within `maxBehind`. |
 | Blocking by a single auditor | possible | The outage or boycott of one auditor's participant stops publication, and so does one pause. |
-| Blocking by the operator | possible | Through its own participant. Does not affect distribution or consumption of existing capsules, where the operator is no party, except a settlement that exercises `Round_Fetch`. |
+| Blocking by the operator | possible | Through its own participant. Does not affect distribution or consumption of existing capsules, where the operator is no party, except a settlement that exercises `Round_Fetch` or `RoundPointer_Fetch`. |
 | Dependence on data production | outside the model | The oracle's nodes sign independently of the operator; CAPS liveness concerns the step on the ledger. |
 | Dependence on the attestation key | outside the model, where rounds are attested | The key is the data producer's, and a producer that does not sign a candidate has not produced the round; publishers carry the signed candidate and cannot replace it. The signer is a small component off the ledger path, to be made available on its own. |
 
@@ -85,7 +89,7 @@ operator can neither pause nor resume.
 | One auditor, malicious | no | yes, by its node or by a pause | can resume another auditor's pause |
 | Operator and every auditor, colluding | yes | yes | full control; the model's boundary |
 | Outage of any signatory's node | | yes, until the node returns; transactions time out, nothing is lost | mitigation: multi-hosting |
-| Another publisher | no | no | publishes without the operator if it sees the three contracts; where rounds are attested, carries the producer's signed candidate |
+| Another publisher | no | no | publishes without the operator if it sees the four contracts; where rounds are attested, carries the producer's signed candidate |
 | A consumer | no | no | verifies locally on its own verifier instance |
 
 ### What an auditor must be
@@ -110,11 +114,11 @@ Ordered from the smallest change to the largest. None changes
 
 ### A. Every auditor co-signs (the reference)
 
-What changes: nothing. The head and the rounds are signed by the operator
-and every auditor; a single auditor pauses and resumes. Signing the rounds
-costs no liveness beyond the head, since the same participants confirm the
-same transaction, and it is what makes a round minted outside the chain
-impossible rather than merely visible.
+What changes: nothing. The head, the round pointer and the rounds are
+signed by the operator and every auditor; a single auditor pauses and
+resumes. Signing the rounds costs no liveness beyond the head, since the
+same participants confirm the same transaction, and it is what makes a
+round minted outside the chain impossible rather than merely visible.
 
 - Gains: the fork is excluded by the ledger; canonicality is a property of
   the ledger, not of a consumer's policy. The operator cannot censor
@@ -141,9 +145,9 @@ with a confirmation threshold of one. Pure Canton topology.
 
 ### C. Auditors as observers, a consumer-side check, pause by threshold
 
-What changes: the operator alone signs the head and the rounds; the
-auditors observe them. Pause and resume need k of n auditors through a
-proposal contract. The consumer checks in its application, not in
+What changes: the operator alone signs the head, the round pointer and the
+rounds; the auditors observe them. Pause and resume need k of n auditors
+through a proposal contract. The consumer checks in its application, not in
 `Verifier_VerifyRound`, that the round comes from a trusted template and
 has among its observers the auditors and a public party recorded in the
 (still co-signed) definition.
@@ -157,12 +161,13 @@ has among its observers the auditors and a public party recorded in the
   "impossible" to "detectable and useless against consumers that apply the
   check". Until the auditors react, consumers may see two rounds of one
   number and must treat the state as invalid. The operator can archive the
-  head alone and create new heads. Checking signatories no longer tells
-  branches apart; what remains is the template and the observers. Incident
-  response is slower (a threshold) than a single pause.
-- Requires: changed signatories of `RoundHead` and `Round` in `caps-core`,
-  `PauseProposal` and `ResumeProposal`, the auditors and the public party in
-  the definition, a new item in the consumer's checks.
+  head alone and create new heads, and alone moves the round pointer.
+  Checking signatories no longer tells branches apart; what remains is the
+  template and the observers. Incident response is slower (a threshold)
+  than a single pause.
+- Requires: changed signatories of `RoundHead`, `RoundPointer` and `Round`
+  in `caps-core`, `PauseProposal` and `ResumeProposal`, the auditors and the
+  public party in the definition, a new item in the consumer's checks.
 - Use when: the operator is trusted for the history and the auditors are a
   safety brake no single one may abuse.
 
@@ -213,13 +218,14 @@ confirmation threshold of one.
 
 ### E. A governance party signs the head
 
-What changes: the head, the rounds and the root capsules are signed by a
-party G created in a decentralized namespace of the operator and the
-auditors, hosted on their participants with a confirmation threshold of
-k. After bootstrap no participant has submission rights as G; publishers
-take its authority from the head. Pause, resume and license revocation are
-choices with an auditor threshold; replacing an auditor is a k-of-n
-topology transaction. The pattern of the DSO party in Splice.
+What changes: the head, the round pointer, the rounds and the root
+capsules are signed by a party G created in a decentralized namespace of
+the operator and the auditors, hosted on their participants with a
+confirmation threshold of k. After bootstrap no participant has submission
+rights as G; publishers take its authority from the head. Pause, resume
+and license revocation are choices with an auditor threshold; replacing an
+auditor is a k-of-n topology transaction. The pattern of the DSO party in
+Splice.
 
 - Gains: uniqueness and liveness together: nobody can create a head as G
   outside a choice, and the outage or boycott of a single node does not
@@ -301,11 +307,10 @@ the second describes what a deployment that wants a threshold would build.
 ## Decision
 
 A is the reference implementation and stays so: every auditor co-signs
-the head and the rounds, any single auditor pauses and resumes. The other
-variants are
-described here so that a deployment with different needs knows what it
-trades and what it has to build; none is scheduled for `caps-core`. Two
-things follow for every deployment of A:
+the head, the round pointer and the rounds, any single auditor pauses and
+resumes. The other variants are described here so that a deployment with
+different needs knows what it trades and what it has to build; none is
+scheduled for `caps-core`. Two things follow for every deployment of A:
 
 1. **Multi-hosting (B)** of every signatory's party, as operational
    hygiene: it removes a node outage as a cause of stopped publication at

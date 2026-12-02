@@ -146,12 +146,19 @@ produce and both edges of the freshness window.
 
 ## Publishing with an existing oracle
 
-The publisher, the relayer in RedStone's terms, needs the three contracts
-a publication touches (head, canonical verifier, root license) visible on
-its participant, and a party admitted by the head's `publishers`. It sees
-the head as one of its observers, named at bootstrap and kept within the
-root capsule's audience since an observer of the head witnesses every
-publication in full, or by disclosure. Then every round is one command:
+The publisher, the relayer in RedStone's terms, needs the four contracts a
+publication touches (head, round pointer, canonical verifier, root
+license) visible on its participant, and a party admitted by the head's
+`publishers`. It sees the head as one of its observers, named at bootstrap
+and kept within the root capsule's audience since an observer of the head
+witnesses every publication in full, or by disclosure; the round pointer
+it sees as a reader, or by disclosure of the one the head's view names.
+The readers alone observe the pointer and every publication replaces it,
+so a publisher that is no reader needs the new one before every round.
+With a readers party it has two ways: its participant hosts the readers
+party with observation permission and it reads as that party, or it takes
+the pointer from a read node before each publication. Then every round is
+one command:
 
 ```haskell
 exerciseCmd head Api.RoundHead_CreateRound with
@@ -206,13 +213,12 @@ what each change touches:
 
 | You want | Change | Keeps conformance if |
 |---|---|---|
-| A different signatory policy on the head and rounds | your `RoundHead` and `Round` templates | your templates meet every MUST of specification §3.3 and §3.4; see [governance.md](governance.md) for the trade-offs |
-| A pause by threshold | a proposal contract around `RoundHead_Pause`, or your own head | pausing stays outside the interface |
-| A pause the readers can see | a contract of your own, observed by the readers, created with the pause and archived with the resume | nothing is created beneath its archive, so the readers witness nothing else; readers still do not observe the head |
+| A different signatory policy on the head and rounds | your `RoundHead`, `RoundPointer` and `Round` templates | your templates meet every MUST of specification §3.3, §3.4 and §3.8; see [governance.md](governance.md) for the trade-offs |
+| A pause by threshold | a proposal contract around `RoundHead_Pause`, or your own head | who pauses stays outside the interface, and whatever pauses or resumes archives the round pointer and creates its successor, with the head's new `isPaused`, in the same transaction |
 | License kinds with terms or expiry | your `License` templates; `caps-extended-licensing` is one set | `License_Distribute` copies the content unchanged except license and distributor and makes `clients` the observers (adding any other party widens what a distribution reveals), and `License_CreateSublicense` requires a licensee |
 | Accounting, metering or another effect of a distribution | your `LicenseDelegate` template; `caps-accounting` is one | the license calls it in every distribution and sublicense, and the licensees of every license that names it observe it |
 | A capsule with extra fields (e.g. metadata of your own) | your `Capsule` template | the signatory is `content.dataPoint.distributor`, the observers are the audience, `content.dataPoint` equals the `PublishedDataPoint` view |
-| A different bootstrap | your proposal workflow | the genesis round is number 0 with an empty commitment |
+| A different bootstrap | your proposal workflow | the genesis round is number 0 with an empty commitment, and the round pointer is created with the definition, at that round |
 | Retention | your archiver, or `caps-capsule-archiver` with other parameters | rounds outlive the capsules of their number |
 
 Keep the shared pieces shared: `Caps.Core.Distribution.distribute` creates

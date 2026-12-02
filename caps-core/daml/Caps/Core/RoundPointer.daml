@@ -1,0 +1,36 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | The reference round pointer: what the feed's readers see of the head.
+module Caps.Core.RoundPointer where
+
+import qualified Caps.Api.CoreV1 as Api
+
+-- | The latest round of a definition and whether publication is suspended,
+-- for its readers. One live contract per definition, co-signed by the
+-- operator and the auditors. Archiving it and creating one take them all
+-- together, so nobody replaces it outside a choice on the head: the head
+-- archives it and creates its successor in a publication, a pause and a
+-- resume, and nothing else touches it, so with at least one auditor not even
+-- the operator can point it at another round.
+template RoundPointer
+  with
+    definition : ContractId Api.DataDefinition
+    round : ContractId Api.Round
+      -- ^ The latest round; the genesis round right after bootstrap. A
+      -- pointer only: the round may have been retired.
+    roundNumber : Int
+      -- ^ The latest round's number.
+    isPaused : Bool
+      -- ^ True while publication is suspended; set with the head's.
+    operator : Party
+    auditors : [Party]
+      -- ^ Co-signatories, as on the head and on every round.
+    readers : [Party]
+      -- ^ The observers of every round.
+  where
+    signatory operator, auditors
+    observer readers
+
+    interface instance Api.RoundPointer for RoundPointer where
+      view = Api.RoundPointerView with definition, round, roundNumber, isPaused

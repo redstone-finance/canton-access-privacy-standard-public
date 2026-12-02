@@ -16,10 +16,10 @@
 -- read the round.
 --
 -- This package holds views, data types and choices whose bodies are single
--- method calls; `Round_Fetch` alone checks the round's signatories and
--- returns its view. A package that defines an interface can never be
--- smart-contract-upgraded, so no other logic lives here: it belongs to the
--- packages that implement the interfaces.
+-- method calls; `Round_Fetch` and `RoundPointer_Fetch` alone check their
+-- contract's signatories and return its view. A package that defines an
+-- interface can never be smart-contract-upgraded, so no other logic lives
+-- here: it belongs to the packages that implement the interfaces.
 --
 -- Two rules shape every signature below. First, verification takes views,
 -- never contract ids, because a fetch informs the fetched contract's
@@ -189,7 +189,8 @@ data VerifierView = VerifierView {}
 -- One live contract per definition, consumed and re-created on every round,
 -- which is what makes round numbering unique: two concurrent publications
 -- are a double spend of the head, and the losing one creates nothing. Pausing
--- is governance and has no standard choice.
+-- is governance and has no standard choice; whatever pauses the head
+-- re-creates the round pointer with `isPaused` set, for the readers.
 interface RoundHead where
   viewtype RoundHeadView
 
@@ -202,9 +203,9 @@ interface RoundHead where
   -- authority to sign the round and the root capsule flows from this
   -- contract, not from the caller. Checks `content` through the definition's
   -- canonical verifier, which also yields the round commitment, then
-  -- atomically archives this head, creates the round, the successor head
-  -- pointing at it, and the root capsule. Fails when the verifier rejects
-  -- the content or the round, when the fixing time is not strictly
+  -- atomically archives this head and the round pointer, creates the round,
+  -- their successors at it and the root capsule. Fails when the verifier
+  -- rejects the content or the round, when the fixing time is not strictly
   -- greater than the previous round's, or while paused. The implementation
   -- MUST refuse a round the verifier's `Verifier_VerifyRound` fails, so
   -- that every round on the ledger passes it. It MUST also refuse a
@@ -229,9 +230,9 @@ interface RoundHead where
 data RoundHeadView = RoundHeadView with
     definition : ContractId DataDefinition
       -- ^ The data definition this head belongs to.
-    round : ContractId Round
-      -- ^ The latest round. A pointer, not a dependency: it may have been
-      -- retired under the deployment's retention.
+    roundPointer : ContractId RoundPointer
+      -- ^ The pointer at the latest round, which the feed's readers observe
+      -- in place of the head.
     roundNumber : Int
       -- ^ The latest round's number; the next publication creates the
       -- round after it.
@@ -242,11 +243,58 @@ data RoundHeadView = RoundHeadView with
 -- | Result of `RoundHead_CreateRound`.
 data CreateRoundResult = CreateRoundResult with
     head : ContractId RoundHead
-      -- ^ The successor of the consumed head, pointing at `round`.
+      -- ^ The successor of the consumed head, its pointer at `round`.
     round : ContractId Round
       -- ^ The new round.
     capsule : ContractId Capsule
       -- ^ The root capsule for the new round.
+  deriving (Eq, Show, Serializable)
+
+-- ---------------------------------------------------------------------------
+-- RoundPointer
+-- ---------------------------------------------------------------------------
+
+-- | What the feed's readers see of the head: the latest round, its number
+-- and whether publication is suspended. One live contract per definition,
+-- archived and created anew by every publication, pause and resume, so
+-- that a reader is told of the replacement, of the new round in a
+-- publication, and of nothing else in that transaction. A reader reads the
+-- view; a transaction that must rest on the latest round takes it through
+-- `RoundPointer_Fetch`.
+interface RoundPointer where
+  viewtype RoundPointerView
+
+  -- | Return this pointer's view inside a transaction, to a caller that names
+  -- the pointer's signatories. Open to any party that can see the pointer, by
+  -- observation or by explicit disclosure. Only the live pointer can be
+  -- exercised, so the view is of the latest round at that moment. The
+  -- pointer's signatories confirm the exercise and learn of it; its observers
+  -- do not.
+  nonconsuming choice RoundPointer_Fetch : RoundPointerView
+    with
+      actor : Party
+        -- ^ The party fetching the pointer; sole controller.
+      signatories : [Party]
+        -- ^ The parties that sign the feed's rounds. The choice fails unless
+        -- they are exactly the pointer's signatories.
+    controller actor
+    do
+      assertMsg "round pointer is not signed by the named signatories" $
+        dedupSort (signatory this) == dedupSort signatories
+      pure $ view this
+
+-- | View for `RoundPointer`.
+data RoundPointerView = RoundPointerView with
+    definition : ContractId DataDefinition
+      -- ^ The data definition this pointer belongs to.
+    round : ContractId Round
+      -- ^ The latest round. A pointer, not a dependency: it may have been
+      -- retired under the deployment's retention.
+    roundNumber : Int
+      -- ^ The latest round's number.
+    isPaused : Bool
+      -- ^ True while publication is suspended, as on the head: no later
+      -- round is created until it is lifted.
   deriving (Eq, Show, Serializable)
 
 -- ---------------------------------------------------------------------------

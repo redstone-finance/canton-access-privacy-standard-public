@@ -212,6 +212,7 @@ fixing and hold the round's view to it
 | A round number | `round.roundNumber` is the agreed number | the number known when the parties agree, which holds for a round already published or the next one |
 | A fixing time | `round.timestamp` is exactly the agreed time | an operator that publishes at known times; a fixing it misses settles nothing, so agree what happens then |
 | The first round at or after a time | the round is fixed at or after the time, the round before it is fixed before, and their numbers are consecutive | the round before as well, verified like the round itself |
+| The latest round | `round.roundNumber` is the number the round pointer carries when the transaction runs, and the pointer's `definition` is the one you pinned | the pointer taken from the ledger through `RoundPointer_Fetch`, which informs its signatories |
 
 The round before is shown in one of two ways: by its own capsule and
 view, checked as the round's are, or by `Round_Fetch` on both rounds,
@@ -220,11 +221,29 @@ since an attestation does not cover a round's time. The genesis round has
 no capsule and no attestation, so where the round before is round 0 only
 `Round_Fetch` shows it.
 
-"The latest round" cannot be a rule a contract holds a round to. A reader
-sees for itself that no later round exists, but a transaction cannot show
-a counterparty that a contract does not exist; the head, which names the
-latest round, is not a consumer's to read. A narrow freshness window is
-the nearest thing, below.
+"The latest round" is what the feed's round pointer names. A reader reads
+it as it reads the rounds, which informs nobody and tells the reader which
+round is the latest and, by `isPaused`, whether publication is suspended.
+Hold the pointer you read to check 5, as you hold a round, and its
+`definition` to the one you pinned: anyone can create a contract that
+implements `RoundPointer`, of the reference template too, name the readers
+party its observer and write any view, and the parties that sign your
+definition may sign the pointer of another feed as well. A transaction
+that must show it to a counterparty exercises `RoundPointer_Fetch` on the
+pointer, naming the parties that sign the feed's rounds, and holds the
+`definition` of the view it returns to the pinned one, with the pointer
+attached as a disclosed contract where the submitter is not named a
+reader: a publication, a pause and a resume each replace the pointer, so
+only the live one can be exercised and the round it names is the latest
+when the transaction runs. The view it returns carries `isPaused`, so a
+contract may refuse to settle while publication is suspended. Like
+`Round_Fetch`, this is the consumer's choice and it is not private: the
+pointer's signatories confirm the exercise and learn of it. The same
+parties sign the round the pointer names, so taking that round through
+`Round_Fetch` in the same transaction tells nobody anything more, and no
+view of the settling party's making has a way in; it fails once the round
+is retired. Where informing them is not acceptable, a narrow freshness
+window is the nearest thing, below.
 
 The freshness window is the verifier's, and how it is set is each
 verifier's own: `maxBehind` and `maxAhead` in the shipped ones, in the
@@ -240,7 +259,8 @@ tolerance.
 An example is the `Settlement` contract of the test fixtures
 ([`Settlement.daml`](../tests-fixtures/daml/Caps/Test/Fixtures/Settlement.daml)),
 which carries a `FixingRule` of each kind; the tests show it refusing a
-fresh round that is not the agreed one.
+fresh round that is not the agreed one, and a round that a later one has
+superseded where the latest is agreed.
 
 ## Using the data
 
@@ -263,7 +283,8 @@ Four things do reveal something, and are your choice:
 - exercising the canonical verifier instead of your own informs the
   operator;
 - fetching the capsule or the license inside a transaction, or exercising
-  `Round_Fetch`, informs the contract's signatories, and they confirm it;
+  `Round_Fetch` or `RoundPointer_Fetch`, informs the contract's
+  signatories, and they confirm it;
 - reading from a read node shows that node what you read and when, unless
   its operator serves the rounds without authentication;
 - being a client of a capsule shows you its co-recipients, and them you.

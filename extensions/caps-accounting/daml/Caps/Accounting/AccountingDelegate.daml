@@ -7,7 +7,10 @@
 -- under `weight` in the context map, or at `default_weight` when the
 -- license passes no context at all. Signed by the owner alone, so no
 -- accountant's participant is needed for a distribution. A sublicense's
--- delegate is created by its parent's, with the same accountants.
+-- delegate is created by its parent's, with the same accountants, so every
+-- license has a delegate of its own, which its markers name, and with a
+-- `LicenseIssuance` that tells the accountants what kind of license the
+-- delegate was given for.
 module Caps.Accounting.AccountingDelegate where
 
 import DA.Action (void)
@@ -15,6 +18,7 @@ import qualified DA.TextMap as TM
 
 import qualified Caps.Api.CoreV1 as Api
 import Caps.Accounting.DistributionMarker
+import Caps.Accounting.LicenseIssuance
 import DataStandard.Utils (AnyValue(..))
 
 template AccountingDelegate
@@ -32,11 +36,12 @@ template AccountingDelegate
   where
     signatory owner
     observer licensees, accountants
+    ensure not $ null accountants
 
     interface instance Api.LicenseDelegate for AccountingDelegate where
       view = Api.LicenseDelegateView {}
 
-      licenseDelegate_onDistributeImpl _self arg = do
+      licenseDelegate_onDistributeImpl self arg = do
         assertMsg "distribution reported by another distributor" $
           arg.distributor == owner
         -- No context means a license that prices nothing itself, charged
@@ -52,6 +57,7 @@ template AccountingDelegate
           accountants
           definition
           license = arg.license
+          delegate = self
           fromRound = arg.roundNumber
           toRound = arg.roundNumber
           count = 1
@@ -63,9 +69,17 @@ template AccountingDelegate
       licenseDelegate_subdelegateImpl _self arg = do
         assertMsg "subdelegation requested by another licensor" $
           arg.licensor == owner
-        Some . toInterfaceContractId <$> create this with
+        child <- toInterfaceContractId <$> create this with
           owner = arg.actor
           licensees = arg.licensees
+        void $ create LicenseIssuance with
+          licensor = owner
+          owner = arg.actor
+          accountants
+          definition
+          delegate = child
+          licenseType = arg.licenseType
+        pure $ Some child
 
 -- | The key of the weight in the context of a distribution report.
 weight_key : Text

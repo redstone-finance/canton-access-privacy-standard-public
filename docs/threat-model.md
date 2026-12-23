@@ -198,7 +198,10 @@ What follows applies to a deployment that uses the accounting extension.
   of the parent and observer of the child, and the licensor or the operator
   revokes. The accountants observe the delegates but not the licenses,
   so they see a forged license only through the markers it leaves, and
-  one that names no accounting delegate leaves none. In the default
+  one that names no accounting delegate leaves none. A consumable or
+  credit license reports to the delegate its grant names, so one its owner
+  created on a grant it holds shows as more distributions under that
+  delegate than its issuance, signed by the licensor, grants. In the default
   model a forged license the operator does not observe is caught only by
   a client comparing the disclosed contract with the published
   configuration, or by the audit. The co-signed variants detect it on
@@ -206,7 +209,9 @@ What follows applies to a deployment that uses the accounting extension.
   every paid distribution.
 - **A license chooses its delegate when it is created.** A sublicense
   names the delegate its parent's delegate returns; a license created
-  directly may name any delegate, or none, and so record nothing.
+  directly may name any delegate, or none, and so record nothing. A delegate
+  its owner made itself has no `LicenseIssuance` in the name of the licensor
+  the accountants expect, at most one its owner signed alone.
 - **The accountant must be a party other than the operator**, or the
   operator learns every licensee's distribution counts and times. Hosting
   both on one participant keeps the ledger-level separation but not the

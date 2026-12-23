@@ -310,3 +310,4 @@ Where accounting is in use, its contracts add:
 | open `DistributionMarker` | merged or closed | distributor, accountant |
 | settled `DistributionMarker` | to be designed with token settlement | accountant |
 | `SettlementHead` | replaced on every close | the ledger |
+| `LicenseIssuance` | a set age, or the license is revoked; not its last distribution, which the archival would tell the licensor of | licensor, accountant |

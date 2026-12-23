@@ -5,8 +5,10 @@
 -- distribution through a license that names the delegate leaves a marker
 -- for the accountants and nobody else, a distribution touches no root
 -- contract of the operator, each prepaid kind behaves as its
--- terms say, either side merges markers to compact them, and only an
--- accountant settles a period.
+-- terms say, a consumable or credit license is held to its grant and what
+-- its owner distributes beyond it shows in the markers against the issuance
+-- the licensor signed, either side merges markers to compact them, and only
+-- an accountant settles a period.
 module Test.AccountingTest where
 
 import DA.Assert ((===))
@@ -20,6 +22,7 @@ import Daml.Script
 import qualified Caps.Api.CoreV1 as Api
 import Caps.Accounting.AccountingDelegate
 import Caps.Accounting.DistributionMarker
+import Caps.Accounting.LicenseIssuance
 import Caps.Accounting.SettlementHead
 import Caps.Core.DataDefinition
 import Caps.Core.License (License(..))
@@ -27,7 +30,7 @@ import Caps.ExtendedLicensing.License
 import Caps.ExtendedLicensing.LicenseType
 import Caps.Test.Fixtures.TestVerifier
 import DataStandard.DataPointV1 (PublishedDataPointView(..))
-import DataStandard.Utils (AnyValue(..), ToAnyValue(..), emptyMetadata)
+import DataStandard.Utils (AnyValue(..), FromAnyValue(..), ToAnyValue(..), emptyMetadata)
 
 -- Fixture -------------------------------------------------------------------
 
@@ -133,6 +136,12 @@ licenseView reader license = do
 markersOf : Party -> Script [DistributionMarker]
 markersOf party = map snd <$> query @DistributionMarker party
 
+-- | The delegate `license` names, as `reader` sees it.
+delegateOf : Party -> ContractId Api.License -> Script (ContractId Api.LicenseDelegate)
+delegateOf reader license = do
+  Some delegate <- (.delegate) <$> licenseView reader license
+  pure delegate
+
 consumable, twoCredits : LicenseTerms
 consumable = Consumable
 twoCredits = Credits 2
@@ -159,10 +168,12 @@ testDistributionLeavesMarker = do
   feed <- setUp
   (sub, root) <- licenseeSetup feed
   capsule <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
+  delegate <- delegateOf feed.licensee sub
   [marker] <- markersOf feed.accountant
   marker === DistributionMarker with
     distributor = feed.licensee, accountants = [feed.accountant], definition = feed.definition
-    license = sub, fromRound = 1, toRound = 1, count = 1, weight = paid_distribution_weight
+    license = sub, delegate
+    fromRound = 1, toRound = 1, count = 1, weight = paid_distribution_weight
     capsule = Some capsule, closed = None, sequence = None
 
 testOperatorAndClientSeeNoMarkers : Script ()
@@ -437,6 +448,7 @@ testPrepaidLicenseIsSeenThroughItsGrant = do
   seen === [[], []]
   [(_, license)] <- query @CreditLicense feed.consumer
   license.grant === grantCid
+  grant.delegate === license.delegate
   _ <- submit feed.consumer $ distribute credit (Api.ByView root) [feed.client]
   after <- forA [feed.operator, feed.licensee] $ \party -> query @LicenseGrant party
   after === grants
@@ -454,6 +466,144 @@ testRevokedGrantStopsDistribution = do
   submitMustFail feed.client $ exerciseCmd grantCid LicenseGrant_Revoke with revoker = feed.client
   submit feed.licensee $ exerciseCmd grantCid LicenseGrant_Revoke with revoker = feed.licensee
   submitMustFail feed.consumer $ distribute credit (Api.ByView root) [feed.client]
+
+-- | A consumable or credit license is signed by its owner alone, so its
+-- owner can create one on a grant it holds. A distribution holds such a
+-- license to the grant: one with more credits than were granted, one that
+-- reports to no delegate and one of another kind than the grant's distribute
+-- nothing.
+testPrepaidLicenseIsHeldToItsGrant : Script ()
+testPrepaidLicenseIsHeldToItsGrant = do
+  feed <- setUp
+  (_, root) <- licenseeSetup feed
+  _ <- sublicense feed.licensee feed.rootLicense (Some twoCredits) []
+  [(_, license)] <- query @CreditLicense feed.licensee
+  let refused (forged : Commands (ContractId Api.License)) = do
+        self <- submit feed.licensee forged
+        submitMustFail feed.licensee $ distribute self (Api.ByView root) [feed.consumer]
+  refused $ toInterfaceContractId <$> createCmd license with credits = 1000
+  refused $ toInterfaceContractId <$> createCmd license with delegate = None
+  refused $ toInterfaceContractId <$> createCmd ConsumableLicense with
+    definition = license.definition, owner = license.owner
+    delegate = license.delegate, grant = license.grant
+  markers <- markersOf feed.accountant
+  markers === []
+
+-- | What the owner can still do is create a second license within the
+-- grant's terms, once the first is spent, and name the first as its origin
+-- so that it reports the same license id. Its distributions go to the
+-- grant's delegate like the first one's, so the accountant counts three
+-- distributions under a delegate whose issuance says two.
+testUseBeyondAGrantShowsInTheMarkers : Script ()
+testUseBeyondAGrantShowsInTheMarkers = do
+  feed <- setUp
+  (_, root) <- licenseeSetup feed
+  sub <- sublicense feed.licensee feed.rootLicense (Some twoCredits) []
+  [(_, license)] <- query @CreditLicense feed.licensee
+  delegate <- delegateOf feed.licensee sub
+  _ <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
+  [(remaining, _)] <- query @CreditLicense feed.licensee
+  _ <- submit feed.licensee $ distribute (toInterfaceContractId remaining) (Api.ByView root) [feed.consumer]
+  second <- toInterfaceContractId @Api.License <$> submit feed.licensee
+    (createCmd license with origin = Some sub)
+  _ <- submit feed.licensee $ distribute second (Api.ByView root) [feed.consumer]
+  -- The operator and the licensor still see one grant and no license.
+  grants <- query @LicenseGrant feed.operator
+  length grants === 1
+  seen <- query @CreditLicense feed.operator
+  seen === []
+  markers <- markersOf feed.accountant
+  map (.delegate) markers === replicate 3 delegate
+  map (.license) markers === replicate 3 sub
+  sum (map (.count) markers) === 3
+  issuances <- map snd <$> query @LicenseIssuance feed.accountant
+  let [issuance] = filter (\i -> i.delegate == delegate) issuances
+  fromAny issuance.licenseType === Some twoCredits
+
+-- | A consumable or credit license cannot be issued under a license without
+-- a delegate, since nothing would then record what it distributes; a
+-- subscription, which has no quota, can.
+testPrepaidQuotaNeedsADelegate : Script ()
+testPrepaidQuotaNeedsADelegate = do
+  feed <- setUp
+  plain <- toInterfaceContractId @Api.License <$> submit feed.operator (createCmd OpenLicense with
+    definition = feed.definition, owner = feed.operator, licensor = feed.operator
+    operator = feed.operator, licensees = [feed.licensee], validUntil = None, delegate = None)
+  forA_ [consumable, twoCredits] $ \kind ->
+    submitMustFail feed.licensee $ exerciseCmd plain Api.License_CreateSublicense with
+      actor = feed.licensee, licenseType = toAny kind, licensees = []
+  subscription <- hourSubscription
+  _ <- sublicense feed.licensee plain (Some subscription) []
+  pure ()
+
+-- | Issuing a sublicense leaves an issuance for the accountants, signed by
+-- the licensor and the new owner: the delegate the sublicense was given and
+-- the license type asked for. The licensor or an accountant archives it,
+-- not the owner.
+testSublicenseLeavesAnIssuance : Script ()
+testSublicenseLeavesAnIssuance = do
+  feed <- setUp
+  sub <- sublicense feed.licensee feed.rootLicense (Some twoCredits) []
+  delegate <- delegateOf feed.licensee sub
+  [(cid, issuance)] <- query @LicenseIssuance feed.accountant
+  issuance === LicenseIssuance with
+    licensor = feed.operator, owner = feed.licensee, accountants = [feed.accountant]
+    definition = feed.definition, delegate, licenseType = toAny twoCredits
+  seen <- forA [feed.operator, feed.licensee, feed.consumer] $ \party ->
+    map fst <$> query @LicenseIssuance party
+  seen === [[cid], [cid], []]
+  submitMustFail feed.licensee $ exerciseCmd cid LicenseIssuance_Archive with actor = feed.licensee
+  submit feed.accountant $ exerciseCmd cid LicenseIssuance_Archive with actor = feed.accountant
+
+-- | The owner of a license cannot create an issuance in its licensor's
+-- name. It can create one that names itself as the licensor, also for the
+-- delegate its licensor gave it, so the accountant takes the issuance whose
+-- licensor it expects and the other changes nothing.
+testOnlyALicensorIssuesInItsName : Script ()
+testOnlyALicensorIssuesInItsName = do
+  feed <- setUp
+  sub <- sublicense feed.licensee feed.rootLicense (Some twoCredits) []
+  delegate <- delegateOf feed.licensee sub
+  let forged licensor = createCmd LicenseIssuance with
+        licensor, owner = feed.licensee, accountants = [feed.accountant]
+        definition = feed.definition, delegate, licenseType = toAny $ Credits 100
+  submitMustFail feed.licensee $ forged feed.operator
+  _ <- submit feed.licensee $ forged feed.licensee
+  issuances <- filter (\i -> i.delegate == delegate) . map snd
+    <$> query @LicenseIssuance feed.accountant
+  length issuances === 2
+  let [expected] = filter (\i -> i.licensor == feed.operator) issuances
+  fromAny expected.licenseType === Some twoCredits
+
+-- | Anyone who knows a delegate's id can create a marker that names it,
+-- signed by itself. The accountant counts the markers the issuance's owner
+-- signed.
+testAnotherPartysMarkerDoesNotCount : Script ()
+testAnotherPartysMarkerDoesNotCount = do
+  feed <- setUp
+  (_, root) <- licenseeSetup feed
+  sub <- sublicense feed.licensee feed.rootLicense (Some twoCredits) []
+  delegate <- delegateOf feed.licensee sub
+  capsule <- submit feed.licensee $ distribute sub (Api.ByView root) [feed.consumer]
+  _ <- submit feed.stranger $ createCmd DistributionMarker with
+    distributor = feed.stranger, accountants = [feed.accountant]
+    definition = feed.definition, license = sub, delegate
+    fromRound = 1, toRound = 1, count = 1, weight = prepaid_distribution_weight
+    capsule = Some capsule, closed = None, sequence = None
+  markers <- filter (\m -> m.delegate == delegate) <$> markersOf feed.accountant
+  length markers === 2
+  map (.distributor) (filter (\m -> m.distributor == feed.licensee) markers)
+    === [feed.licensee]
+
+-- | A delegate that reports to nobody would stand for the delegate a
+-- consumable or credit license needs and record nothing anyone sees, so it
+-- cannot be created.
+testDelegateNeedsAnAccountant : Script ()
+testDelegateNeedsAnAccountant = do
+  feed <- setUp
+  submitMustFail feed.operator $ createCmd AccountingDelegate with
+    owner = feed.operator, accountants = [], licensees = [feed.licensee]
+    definition = feed.definition
 
 testPrepaidLicensesCannotBeSublicensed : Script ()
 testPrepaidLicensesCannotBeSublicensed = do
@@ -484,12 +634,14 @@ testAccountantMergesMarkers = do
   (sub, [m1, m2, m3]) <- threeMarkers feed
   merged <- submit feed.accountant $ exerciseCmd m1 DistributionMarker_Merge with
     actor = feed.accountant, others = [m2, m3]
+  delegate <- delegateOf feed.licensee sub
   forA_ [feed.accountant, feed.licensee] $ \party -> do
     [(cid, marker)] <- query @DistributionMarker party
     cid === merged
     marker === DistributionMarker with
       distributor = feed.licensee, accountants = [feed.accountant], definition = feed.definition
-      license = sub, fromRound = 1, toRound = 2, count = 3, weight = 3.0 * paid_distribution_weight
+      license = sub, delegate
+      fromRound = 1, toRound = 2, count = 3, weight = 3.0 * paid_distribution_weight
       capsule = None, closed = None, sequence = None
 
 testDistributorMergesItsOwnMarkers : Script ()
@@ -586,12 +738,14 @@ testAccountantClosesAPeriod = do
   now <- getTime
   settled <- submit feed.accountant $ exerciseCmd m1 DistributionMarker_Close with
     accountant = feed.accountant, head, period = "2026-10", others = [m2, m3]
+  delegate <- delegateOf feed.licensee sub
   forA_ [feed.accountant, feed.licensee] $ \party -> do
     [(cid, marker)] <- query @DistributionMarker party
     cid === settled
     marker === DistributionMarker with
       distributor = feed.licensee, accountants = [feed.accountant], definition = feed.definition
-      license = sub, fromRound = 1, toRound = 2, count = 3, weight = 3.0 * paid_distribution_weight
+      license = sub, delegate
+      fromRound = 1, toRound = 2, count = 3, weight = 3.0 * paid_distribution_weight
       capsule = None
       closed = Some Closure with accountant = feed.accountant, period = "2026-10", closedAt = now
       sequence = Some 1

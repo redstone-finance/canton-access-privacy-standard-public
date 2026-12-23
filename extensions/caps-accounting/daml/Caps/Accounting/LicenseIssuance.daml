@@ -1,0 +1,49 @@
+-- Copyright (c) 2026 RedStone. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | What the accountants are told when a sublicense is issued: the delegate
+-- it was given, its owner and the kind of license asked for. The parent's
+-- `AccountingDelegate` creates one with the delegate, with the authority of
+-- both owners, so the licensor signs it too. The owner of a license can
+-- create one that names itself as the licensor, but none in another's name.
+-- No distribution reads it, so its signatories learn nothing from it of how
+-- the license is used; they do see its archival, which must therefore not
+-- be timed by the last distribution.
+--
+-- The accountants hold the markers its owner signed under a delegate to the
+-- issuance created with that delegate, if its licensor is the one they
+-- expect; any other issuance for the delegate changes nothing.
+module Caps.Accounting.LicenseIssuance where
+
+import qualified Caps.Api.CoreV1 as Api
+import DataStandard.Utils (AnyValue)
+
+template LicenseIssuance
+  with
+    licensor : Party
+      -- ^ The owner of the license that was sublicensed.
+    owner : Party
+      -- ^ The owner of the sublicense and of its delegate.
+    accountants : [Party]
+      -- ^ The parties the issuance is reported to, those of the delegate.
+    definition : ContractId Api.DataDefinition
+      -- ^ The data definition the sublicense covers.
+    delegate : ContractId Api.LicenseDelegate
+      -- ^ The delegate the sublicense was given.
+    licenseType : AnyValue
+      -- ^ The kind of right asked for, as `License_CreateSublicense` was
+      -- given it, in the license's encoding.
+  where
+    signatory licensor, owner
+    observer accountants
+
+    -- | Archive the issuance, by its age or once the license is revoked.
+    -- What it said stays in the history of its stakeholders.
+    choice LicenseIssuance_Archive : ()
+      with
+        actor : Party
+          -- ^ The licensor or one of the accountants.
+      controller actor
+      do
+        assertMsg "only the licensor or an accountant may archive" $
+          actor == licensor || actor `elem` accountants

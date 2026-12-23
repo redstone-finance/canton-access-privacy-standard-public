@@ -10,6 +10,12 @@
 -- stakeholders of. The accounting delegate creates one in the same
 -- transaction as the capsule.
 --
+-- A marker names the delegate that recorded it. A license chain gives every
+-- sublicense a delegate of its own, so the markers its owner signed under
+-- one delegate are the distributions under one license as issued, whichever
+-- contract made them: where they count more than the delegate's
+-- `LicenseIssuance` grants, the owner reported more than was issued.
+--
 -- Open markers of one distributor, definition, license and set of
 -- accountants merge into one through `DistributionMarker_Merge`, which
 -- either side may exercise to keep its active contracts few. The merged
@@ -58,6 +64,8 @@ template DistributionMarker
       -- ^ The license the distributions were made under, by the contract id
       -- it was issued with. A license that replaces its contract during its
       -- life, as a prepaid one does when it counts down, reports that id.
+    delegate : ContractId Api.LicenseDelegate
+      -- ^ The delegate that recorded the distributions.
     fromRound : Int
       -- ^ The lowest round number among the distributed capsules.
     toRound : Int
@@ -87,7 +95,7 @@ template DistributionMarker
 
     -- | Consume this open marker and the open `others` and create one open
     -- marker for all of them. The others must be the same distributor's,
-    -- for the same definition and license, reported to the same
+    -- for the same definition, license and delegate, reported to the same
     -- accountants. The distributor's authority to consume and create comes
     -- from this contract, so an accountant needs none of its own.
     choice DistributionMarker_Merge : ContractId DistributionMarker
@@ -156,9 +164,9 @@ consume this others = do
   assertMsg "a closed marker cannot be merged or closed again" $ isNone this.closed
   merged <- forA others fetch
   forA_ merged $ \other -> do
-    assertMsg "marker of another distributor, definition, license or accountants" $
-      (other.distributor, other.definition, other.license, other.accountants)
-        == (this.distributor, this.definition, this.license, this.accountants)
+    assertMsg "marker of another distributor, definition, license, delegate or accountants" $
+      (other.distributor, other.definition, other.license, other.delegate, other.accountants)
+        == (this.distributor, this.definition, this.license, this.delegate, this.accountants)
     assertMsg "a closed marker cannot be merged" $ isNone other.closed
   forA_ others archive
   pure Total with

@@ -26,14 +26,15 @@ to the round archiver is in [round-compaction.md](round-compaction.md).
 | `extensions/caps-verifier-redstone` | `caps-verifier-redstone` | `Verifier` | A verifier for RedStone oracle data, delegating to the RedStone Daml SDK. |
 | `extensions/caps-verifier-datastandard` | `caps-verifier-datastandard` | `Verifier` | The standard's default verifier, for data signed in the Canton Data Standard's own envelope. |
 | `extensions/caps-extended-licensing` | `caps-extended-licensing` | `License`, and the distribution step of `caps-core` | The open license, paid for by use, and the prepaid consumable, subscription and credit licenses a sublicense can be created as. See [licensing.md](licensing.md). |
-| `extensions/caps-accounting` | `caps-accounting` | `LicenseDelegate` | `AccountingDelegate`, which leaves a `DistributionMarker` for the accountants on every distribution it is told of, and the merging and settlement of markers. See [accounting.md](accounting.md). |
+| `extensions/caps-accounting` | `caps-accounting` | `LicenseDelegate` | `AccountingDelegate`, which leaves a `DistributionMarker` for the accountants on every distribution it is told of and a `LicenseIssuance` on every sublicense, and the merging and settlement of markers. See [accounting.md](accounting.md). |
 
 Extensions combine freely. A license of `caps-extended-licensing` may name
-an accounting delegate, or none; the delegate does not know which license
-calls it, only the weight the license passes in the context. The reference
-license of `caps-core` passes no context, which an accounting delegate
-accounts at weight 1.0, paid for by use. The test suite exercises both
-licenses with the accounting delegate and without one.
+an accounting delegate, or none, though a consumable or credit license is
+issued only under one that names a delegate; the delegate does not know
+which license calls it, only the weight the license passes in the context.
+The reference license of `caps-core` passes no context, which an accounting
+delegate accounts at weight 1.0, paid for by use. The test suite exercises
+both licenses with the accounting delegate and without one.
 
 The interfaces of the three points, `LicenseDelegate` among them, are
 specified in [specification.md](specification.md) section 3.

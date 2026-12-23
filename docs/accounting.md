@@ -41,6 +41,21 @@ delegate for the new owner, with the same accountants and definition and
 the sublicense's licensees, so accountants set on the root reach, and
 see, every level of the chain.
 
+With the delegate it creates a `LicenseIssuance`, signed by the licensor and
+the new owner and observed by the accountants: the new delegate, its owner,
+the definition and the `licenseType` the sublicense was asked for, whole.
+The owner of a license signs its delegate and its markers alone and can
+create either, and an issuance that names itself as the licensor, but none
+in another party's name. An accountant therefore takes what a license allows
+from the issuance created with its delegate, and only if its licensor is the
+one the accountant expects: the operator for a sublicense of the root
+license, the owner of the parent license further down. Any other issuance
+for the delegate changes nothing. No distribution reads an issuance, so the
+licensor learns nothing from it of how the license is used. The licensor or
+an accountant archives it by its age or once the license is revoked, not
+when the license is spent: the licensor sees the archival, and one timed by
+the last distribution would tell it of that.
+
 ## The distribution marker
 
 Every distribution reported to an accounting delegate creates, in the same
@@ -51,6 +66,7 @@ transaction as the capsule, a `DistributionMarker`:
 | `distributor` | Who distributed; the marker's signatory. |
 | `accountants` | Who the marker is reported to; its observers. |
 | `definition`, `license` | What was distributed and under which license, the latter by the contract id the license was issued with. |
+| `delegate` | The delegate that recorded the distributions, one per license as issued. |
 | `fromRound`, `toRound` | The rounds of the distributed capsules; equal for one distribution. The accountant is no stakeholder of the capsule, so the round in the marker is all it learns of what was distributed. |
 | `count` | How many distributions the marker covers; 1 before merging. |
 | `weight` | What they are worth under the license's terms; see below. |
@@ -71,25 +87,26 @@ non-negative `weight`, `fromRound <= toRound`, `closed` and `sequence`
 both set or both `None`, and a closing accountant among its
 `accountants`; a merge is exercised by the distributor or an accountant,
 on a non-empty list of open markers of the same distributor, definition,
-license and accountants; a close by an accountant of the marker, on a head
-of that accountant for the same distributor and license, and never on a
-closed marker; a head's `nextSequence` is positive; the delegate accepts
-reports and subdelegations from its owner only.
+license, delegate and accountants; a close by an accountant of the marker,
+on a head of that accountant for the same distributor and license, and
+never on a closed marker; a head's `nextSequence` is positive; the delegate
+names at least one accountant and accepts reports and subdelegations from
+its owner only; an issuance is archived by its licensor or an accountant.
 
 ### Weight
 
 The weight is the price list applied at the moment of distribution, by the
-license's own code, so that the accountant sums weights and never needs the
-terms. The license passes it under `weight` in the `AVMap` it gives as the
-context of `LicenseDelegate_OnDistribute`. A report with no context at all
-is accounted at 1.0, the weight of a license that prices nothing itself; a
-context without a decimal `weight` is refused, since a license that tried
-to price a distribution and failed must not be billed by default. The
-extended licenses use two values, 1.0
-for a distribution paid for by use and 0.0 for one covered by a prepaid
-license, which is why usage under a prepaid license is recorded without
-being charged. The field is a number rather than a flag because a license
-can price a distribution however its terms say, for instance:
+license's own code, so that the accountant bills by summing weights and
+needs no terms for it. The license passes it under `weight` in the `AVMap`
+it gives as the context of `LicenseDelegate_OnDistribute`. A report with no
+context at all is accounted at 1.0, the weight of a license that prices
+nothing itself; a context without a decimal `weight` is refused, since a
+license that tried to price a distribution and failed must not be billed by
+default. The extended licenses use two values, 1.0 for a distribution paid
+for by use and 0.0 for one covered by a prepaid license, which is why usage
+under a prepaid license is recorded without being charged. The field is a
+number rather than a flag because a license can price a distribution however
+its terms say, for instance:
 
 - by data set: 0.5 for a low-value feed, 2.0 for a premium one, set on the
   license when it is issued;
@@ -274,11 +291,11 @@ accountants, set on the root delegate and inherited. A distribution by
 view touches no contract of the operator or of a licensor above; by id,
 it fetches the source capsule, which informs its distributor.
 
-The accountants observe the delegates that name them, not the licenses:
-they learn who distributes from the markers and who holds a delegate from
-the delegates, but what a marker's license id stands for, a credit
-license's credits and a subscription's expiry come from the operator or
-from a disclosed license. Nor do they police provenance, which the operator's
+The accountants observe the delegates that name them and their issuances,
+not the licenses: they learn who distributes from the markers, who holds a
+delegate from the delegates and what kind of license a delegate was given
+for, with a credit license's credits and a subscription's expiry, from its
+issuance. Nor do they police a license's provenance, which the operator's
 observation of the licenses does not prove either:
 `License_CreateSublicense` is non-consuming, and an observer of the parent
 is not an informee of a non-consuming choice on it, so the operator
@@ -305,7 +322,9 @@ so it sees the forged one too.
 
 Consumable, subscription and credit licenses are paid for when issued;
 their distributions leave markers of weight 0.0 or, in an implementation
-that prefers it, none at all.
+that prefers it, none at all. An issue is the purchase: the licensee
+chooses the kind and the amount, and the licensor, an informee of every
+issue under its license, bills it and revokes what stays unpaid.
 
 - Signs and confirms: as the data model it is combined with; in the
   reference, as M3.
@@ -313,7 +332,16 @@ that prefers it, none at all.
   license is consumed on every distribution, so nobody observes one; the
   operator and the licensor see its `LicenseGrant`, which a distribution
   fetches and leaves as it is ([licensing.md](licensing.md)).
-- Protects against nothing it needs to: there is no per-use charge to evade.
+- Polices the quota of a consumable or credit license. Every license has a
+  delegate of its own, and the delegate's issuance, which the licensor
+  signed, says what was issued, so an accountant that counts more
+  distributions under one delegate than its issuance grants has the owner's
+  own record of more than was issued, as a second license its owner created
+  leaves ([licensing.md](licensing.md)). The count is of the markers of one
+  distribution that the issuance's owner signed under the delegate, in the
+  accountant's history rather than its active contracts: a merge or a close
+  creates no such marker, no archival removes one, and a marker another
+  party signed does not count. There is no per-use charge to evade.
   A capsule created outside the license, before or after expiry, still
   evades the license's limits, and its marker can still be omitted, which
   skews usage and the audit.
@@ -344,7 +372,7 @@ distribution unrecorded costs the distributor, not the operator.
 | M1 factory and fetch | distributor, accountant | accountant's participant | yes, first level; each licensor, the level below | forged license with another factory | capsule outside a license |
 | M2 co-signed licenses | distributor, accountant | accountant's participant, also at license issue | no | forged license | capsule outside a license |
 | M3 reference | distributor | nobody new | no | omission on the licensed path | forged license (policed); capsule outside a license |
-| M4 prepaid | as combined | as combined | no | nothing it needs to | capsule outside a license; omitted usage records |
+| M4 prepaid | as combined | as combined | no | nothing; use beyond a quota is policed | capsule outside a license; omitted usage records |
 | M5 refund per marker | as combined | as combined | as combined | omission | over-reporting |
 
 ## The audit: a capsule obtained as a client

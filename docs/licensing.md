@@ -104,18 +104,32 @@ The rule is one line: open licenses are metered, typed licenses are prepaid.
 Prepaid distributions are still reported, at weight 0.0.
 
 The consumable and the credit license are consumed on every distribution,
-the first spent, the second replaced with one credit fewer until the last
-is spent, and an observer
-of a consumed contract is informed of the exercise: an operator observing
-such a license would learn of every distribution under it. Nobody observes
-them. What the operator and the licensor see is a `LicenseGrant`, created
-with the license by the same choice and signed by the license's owner,
-carrying the license as issued: its definition, owner, licensor, operator
-and terms. Every distribution under the license fetches the grant, which
-informs nobody beyond the owner, and none consumes it; the licensor or the
-operator revokes the grant through `LicenseGrant_Revoke`, after which the
-license cannot distribute. The grant does not say whether the license was
-spent.
+the first spent, the second replaced with one credit fewer until the last is
+spent, and an observer of a consumed contract is informed of the exercise:
+an operator observing such a license would learn of every distribution under
+it. Nobody observes them. What the operator and the licensor see is a
+`LicenseGrant`, created with the license by the same choice and signed by
+the license's owner, carrying the license as issued: its definition, owner,
+licensor, operator, terms and delegate. Every distribution under the license
+fetches the grant, which informs nobody beyond the owner, and none consumes
+it; the licensor or the operator revokes the grant through
+`LicenseGrant_Revoke`, after which the license cannot distribute. The grant
+does not say whether the license was spent.
+
+Both kinds are signed by their owner alone, as every license is, so the
+owner can create another license on a grant it holds. A distribution
+therefore holds the license to its grant: the grant's terms cover the
+license's kind and its credits, and the license reports to the delegate the
+grant names. A license of another kind, with more credits than were granted
+or with another delegate distributes nothing. A second license within the
+terms does, and its distributions are recorded by the same delegate, so the
+accountant counts more of them than the delegate's issuance grants
+([accounting.md](accounting.md), M4). The quota is policed, not enforced:
+enforcing it would take another party's signature on every distribution,
+which tells that party of each one. For the same reason a consumable or
+credit license is issued only under a license that names a delegate. A grant
+its owner creates itself is policed as any license created outside the chain
+is, above.
 
 The kind of a sublicense is the parent's `License_CreateSublicense`
 argument `licenseType`, decoded as `LicenseTerms`:

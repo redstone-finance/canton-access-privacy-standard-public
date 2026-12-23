@@ -14,10 +14,17 @@
 -- of the exercise; the operator and the licensor observe its `LicenseGrant`
 -- instead, which a distribution fetches and never consumes, and revoke the
 -- grant.
+--
+-- Such a license is signed by its owner alone, as every license here, so
+-- its owner can create another on the same grant. A distribution therefore
+-- holds the license to its grant: the grant's terms cover the license, and
+-- the license reports to the delegate the grant names. What the owner
+-- distributes beyond a grant is then in the delegate's record, not in the
+-- operator's view: the quota is policed, not enforced.
 module Caps.ExtendedLicensing.License where
 
 import DA.Action (void, when, (<=<))
-import DA.Optional (fromOptional, whenSome)
+import DA.Optional (fromOptional, isSome, whenSome)
 import qualified DA.TextMap as TM
 import DA.Time (isLedgerTimeLE)
 
@@ -59,8 +66,12 @@ template OpenLicense
         assertMsg "actor is not a licensee of this license" $
           arg.actor `elem` licensees
         childDelegate <- sublicenseDelegate owner delegate arg
-        let grantFor terms = create LicenseGrant with
-              definition, owner = arg.actor, licensor = owner, operator, terms
+        let grantFor terms = do
+              assertMsg "a consumable or credit license needs a delegate to record its use" $
+                isSome childDelegate
+              create LicenseGrant with
+                definition, owner = arg.actor, licensor = owner, operator, terms
+                delegate = childDelegate
         case fromAny arg.licenseType of
           Some Consumable -> do
             grant <- grantFor Consumable
@@ -100,6 +111,10 @@ template LicenseGrant
       -- ^ The owner of the parent license.
     operator : Party
     terms : LicenseTerms
+      -- ^ What was granted; a license under this grant holds no more.
+    delegate : Optional (ContractId Api.LicenseDelegate)
+      -- ^ The delegate the license was issued with. Every distribution under
+      -- the grant is reported to it, whichever license contract makes it.
   where
     signatory owner
     observer operator, licensor
@@ -125,7 +140,8 @@ template ConsumableLicense
       view = Api.LicenseView with definition, owner, licensees = [], delegate
 
       license_distributeImpl self arg = do
-        assertGranted grant owner definition
+        granted <- fetchGrant grant owner definition delegate
+        assertMsg "license grant has other terms" $ granted.terms == Consumable
         exercise (fromInterfaceContractId @ConsumableLicense self) ConsumableLicense_Spend
         distribute self None definition owner delegate
           (weightContext prepaid_distribution_weight) arg
@@ -190,7 +206,9 @@ template CreditLicense
       view = Api.LicenseView with definition, owner, licensees = [], delegate
 
       license_distributeImpl self arg = do
-        assertGranted grant owner definition
+        granted <- fetchGrant grant owner definition delegate
+        assertMsg "license grant has other terms or fewer credits" $
+          grantsCredits granted.terms credits
         exercise (fromInterfaceContractId @CreditLicense self) CreditLicense_Spend
         distribute self origin definition owner delegate
           (weightContext prepaid_distribution_weight) arg
@@ -230,14 +248,26 @@ assertRevoker revoker licensor operator =
   assertMsg "only the licensor or the operator may revoke" $
     revoker == licensor || revoker == operator
 
--- | The grant a distribution checks: live, the owner's and the definition's.
--- A revoked grant is no longer active, so the fetch fails.
-assertGranted : ContractId LicenseGrant -> Party -> ContractId Api.DataDefinition -> Update ()
-assertGranted grantCid owner definition = do
+-- | The grant a distribution rests on: live, the owner's and the
+-- definition's, and naming the delegate the license reports to. A revoked
+-- grant is no longer active, so the fetch fails.
+fetchGrant
+  : ContractId LicenseGrant -> Party -> ContractId Api.DataDefinition
+  -> Optional (ContractId Api.LicenseDelegate) -> Update LicenseGrant
+fetchGrant grantCid owner definition delegate = do
   grant <- fetch grantCid
   assertMsg "license grant belongs to another owner" $ grant.owner == owner
   assertMsg "license grant belongs to another definition" $
     grant.definition == definition
+  assertMsg "license grant names no delegate" $ isSome grant.delegate
+  assertMsg "license reports to another delegate than its grant names" $
+    grant.delegate == delegate
+  pure grant
+
+-- | Whether `terms` grant a credit license of `credits` distributions.
+grantsCredits : LicenseTerms -> Int -> Bool
+grantsCredits (Credits amount) credits = credits <= amount
+grantsCredits _ _ = False
 
 assertNotExpired : Optional Time -> Update ()
 assertNotExpired validUntil =
